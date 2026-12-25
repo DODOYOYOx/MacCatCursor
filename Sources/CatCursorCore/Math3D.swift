@@ -183,6 +183,43 @@ public struct Projection3D: Sendable, Equatable {
     public func facingDot(_ normal: Vec3) -> Double {
         normal.normalized(fallback: .zero).dot(cameraDirection)
     }
+
+    /// Projects a 3D direction/tangent offset vector (without translation) into 2D screen delta.
+    public func projectVector(_ vector: Vec3) -> CGPoint {
+        let safe = vector.isFinite ? vector : .zero
+        let dx = safe.x * scale
+        let dy = (safe.y * sinElevation + safe.z * cosElevation) * scale
+        return CGPoint(x: dx.isFinite ? dx : 0, y: dy.isFinite ? dy : 0)
+    }
+}
+
+/// Projected 2D tangent-plane frame for a facial feature on the 3D skull sphere.
+public struct ProjectedTangentFrame: Sendable, Equatable {
+    public var center: CGPoint
+    public var vecU: CGPoint
+    public var vecV: CGPoint
+    public var facing: Double
+    public var alpha: Double
+
+    public init(center: CGPoint, vecU: CGPoint, vecV: CGPoint, facing: Double, alpha: Double) {
+        self.center = center
+        self.vecU = vecU
+        self.vecV = vecV
+        self.facing = facing
+        self.alpha = alpha
+    }
+
+    /// 2D affine transform mapping local feature coordinates `(u, v)` onto the projected skull tangent plane.
+    public var affineTransform: CGAffineTransform {
+        CGAffineTransform(
+            a: vecU.x,
+            b: vecU.y,
+            c: vecV.x,
+            d: vecV.y,
+            tx: center.x,
+            ty: center.y
+        )
+    }
 }
 
 /// Result of a 2-bone analytic IK solve.

@@ -491,12 +491,12 @@ struct MotionStateTests {
                 #expect((sk.spinePoints.last! - sk.neck).length < 0.01)
                 for i in 0..<sk.spinePoints.count {
                     #expect(sk.spinePoints[i].isFinite)
-                    #expect(sk.spineRadii[i].isFinite && sk.spineRadii[i] >= 5.5 && sk.spineRadii[i] <= 10.0)
+                    #expect(sk.spineRadii[i].isFinite && sk.spineRadii[i] >= 4.8 && sk.spineRadii[i] <= 9.0)
                 }
 
                 // Tail tapers smoothly from plump root to rounded tip
                 #expect(sk.tailRadii.first! > sk.tailRadii.last!)
-                #expect(sk.tailRadii.allSatisfy { $0.isFinite && $0 >= 1.8 })
+                #expect(sk.tailRadii.allSatisfy { $0.isFinite && $0 >= 1.5 })
             }
         }
 
@@ -517,7 +517,7 @@ struct MotionStateTests {
         #expect(degenerate.radii.allSatisfy { $0.isFinite && $0 > 1.0 })
     }
 
-    @Test("All four palettes maintain warm-white sticker contrast and Obsidian uses clean amber orb + #414141 rim line")
+    @Test("All four palettes maintain warm-white sticker contrast; Obsidian uses pure neutral matte black, #EAB73C gold eyes, and #3F3F44 rim line")
     func appearancePalettesMaintainContrast() {
         #expect(CatPaletteID.allCases.count == 4)
         #expect(CatPaletteID.allCases.first == .obsidian)
@@ -533,11 +533,28 @@ struct MotionStateTests {
             #expect(colors.outerRimTint.a > 0 && colors.outerRimTint.a <= 0.35)
         }
 
+        // Phase 5 pure matte carbon black Obsidian (#08080A - #0B0B0D, depthShade #040405, zero blue/gray cast)
         let obsidian = CatPaletteID.obsidian.colors
-        #expect(obsidian.baseCoat.r < 0.15 && obsidian.baseCoat.g < 0.15 && obsidian.baseCoat.b < 0.20)
+        let baseChannels = [obsidian.baseCoat.r, obsidian.baseCoat.g, obsidian.baseCoat.b]
+        let baseSpread = (baseChannels.max() ?? 0) - (baseChannels.min() ?? 0)
+        #expect(obsidian.baseCoat.r >= 0.028 && obsidian.baseCoat.r <= 0.048)
+        #expect(obsidian.baseCoat.g >= 0.028 && obsidian.baseCoat.g <= 0.048)
+        #expect(obsidian.baseCoat.b >= 0.032 && obsidian.baseCoat.b <= 0.055)
+        #expect(baseSpread <= 0.012)
+        #expect(obsidian.depthShade.r <= 0.022 && obsidian.depthShade.g <= 0.022 && obsidian.depthShade.b <= 0.025)
         #expect(obsidian.eyeStyle == .cleanAmberOrb)
-        #expect(obsidian.eyeIris != nil)
-        #expect(abs(obsidian.occlusionArc.r - 65.0 / 255.0) < 0.01)
+        #expect(abs((obsidian.eyeIris?.r ?? 0) - 234.0 / 255.0) < 0.005)
+        #expect(abs((obsidian.eyeIris?.g ?? 0) - 183.0 / 255.0) < 0.005)
+        #expect(abs((obsidian.eyeIris?.b ?? 0) - 60.0 / 255.0) < 0.005)
+        #expect(abs(obsidian.occlusionArc.r - 63.0 / 255.0) < 0.005)
+        #expect(abs(obsidian.occlusionArc.b - 68.0 / 255.0) < 0.005)
+
+        // Phase 5 size scale presets & restrained sticker border width
+        #expect(abs(CatSizePreset.small.scaleFactor - 1.20) < 0.01)
+        #expect(CatSizePreset.medium.scaleFactor >= 1.50 && CatSizePreset.medium.scaleFactor <= 1.65)
+        #expect(abs(CatSizePreset.large.scaleFactor - 1.85) < 0.01)
+        #expect(CatSizePreset.medium.stickerBorderWidth >= 2.6 && CatSizePreset.medium.stickerBorderWidth <= 3.2)
+        #expect(CatSizePreset.large.stickerBorderWidth < CatSizePreset.large.scaleFactor * 2.5)
 
         #expect(CatPaletteID.smokyBlue.colors.eyeIris != nil)
         #expect(CatPaletteID.smokyBlue.colors.eyeStyle == .pupilWithEyelid)
@@ -545,9 +562,9 @@ struct MotionStateTests {
         #expect(CatPaletteID.calicoRagdoll.colors.eyeStyle == .pupilWithEyelid)
     }
 
-    // MARK: - Phase 4 Proportions & 12-Action Matrix
+    // MARK: - Phase 5 Upright Feline Skeleton, Side-View Eyes & Bounds
 
-    @Test("Refactored proportions: 1.6-1.8x head-to-torso ratio, tall outward ears, short stubby legs, and 2.5:1 conical tail")
+    @Test("Upright feline proportions: extended trunk, belly negative space, lifted neck, tall ears, J-tail, and 3-segment Z-fold legs")
     func refactoredCatProportions() {
         var state = MotionState(
             initialMouseLocation: CGPoint(x: 400, y: 400),
@@ -556,9 +573,20 @@ struct MotionStateTests {
         let standPose = state.stepActive(mouseLocation: CGPoint(x: 400, y: 400), deltaTime: 0.016)
         let sk = standPose.skeleton
 
-        // 1. Big round head: headWidth / torsoWidth in [1.6, 1.8]
-        let standTorsoWidth = sk.torsoRadius * 2.0
-        let standRatio = sk.headWidth / standTorsoWidth
+        // 1. Extended upright feline trunk (chest-to-rump ~20-23, neck-to-rump >= 22) + clear negative space under belly
+        let chestToRump = (sk.chest - sk.rump).length
+        let neckToRump = (sk.neck - sk.rump).length
+        #expect(chestToRump >= 19.5 && chestToRump <= 24.0)
+        #expect(neckToRump >= 22.0)
+        let bellyClearance = sk.torso.z - sk.torsoRadius
+        #expect(bellyClearance >= 6.5)
+
+        // Lifted neck & poised head above chest
+        #expect(sk.neck.z > sk.chest.z + 3.5)
+        #expect(sk.head.z > sk.neck.z + 4.5)
+
+        // Head-to-torso ratio stays balanced & cute (~1.65-1.80)
+        let standRatio = sk.headWidth / (sk.torsoRadius * 2.0)
         #expect(standRatio >= 1.60 && standRatio <= 1.80)
 
         // Sitting widens torso slightly while staying balanced
@@ -568,10 +596,8 @@ struct MotionStateTests {
         }
         let sitSk = state.pose.skeleton
         #expect(sitSk.torsoRadius > sk.torsoRadius)
-        let sitRatio = sitSk.headWidth / (sitSk.torsoRadius * 2.0)
-        #expect(sitRatio >= 1.55 && sitRatio <= 1.80)
 
-        // 2. Tall pointed ears (48-58% of head height) tilted outward (12-16 deg)
+        // 2. Tall pointed ears approaching face height with 12-15.5 deg outward tilt
         let headHeight = sk.headRadius * 2.0
         let leftBaseMid = (sk.leftEar.baseOuter + sk.leftEar.baseInner) * 0.5
         let earVec = sk.leftEar.tip - leftBaseMid
@@ -579,25 +605,198 @@ struct MotionStateTests {
         let earTiltOutward = earVec.dot(sk.headLeft)
         let earTiltDeg = atan2(earTiltOutward, earHeightAlongUp) * 180.0 / .pi
         let earHeightRatio = earVec.length / headHeight
-        #expect(earHeightRatio >= 0.48 && earHeightRatio <= 0.58)
-        #expect(earTiltDeg >= 12.0 && earTiltDeg <= 16.0)
+        #expect(earHeightRatio >= 0.72 && earHeightRatio <= 0.95)
+        #expect(earTiltDeg >= 12.0 && earTiltDeg <= 15.5)
 
-        // 3. Short stubby legs <= 0.5 * headWidth; back leg thicker than front leg; plump paws
-        #expect(sk.frontLegLength <= sk.headWidth * 0.5)
-        #expect(sk.backLegLength <= sk.headWidth * 0.5)
-        #expect(sk.backLeftLeg.upperRadius > sk.frontLeftLeg.upperRadius)
-        #expect(sk.frontLeftLeg.pawRadius >= 2.8 && sk.backLeftLeg.pawRadius >= 3.0)
+        // 3. Articulated 3-segment feline legs (front: backward elbow -> forward paw; hind: forward knee -> backward hock -> forward paw)
+        let fl = sk.frontLeftLeg
+        let bl = sk.backLeftLeg
+        #expect(fl.root.isFinite && fl.joint.isFinite && fl.ankle.isFinite && fl.paw.isFinite)
+        #expect(bl.root.isFinite && bl.joint.isFinite && bl.ankle.isFinite && bl.paw.isFinite)
+        #expect(bl.upperRadius > fl.upperRadius)
+        // Front elbow bends backward, wrist-to-paw steps forward
+        #expect((fl.joint - fl.root).dot(sk.bodyForward) < -0.5)
+        #expect((fl.paw - fl.ankle).dot(sk.bodyForward) > 0.5)
+        // Hind knee bends forward, tibia angles back to hock, metatarsal steps forward to paw
+        #expect((bl.joint - bl.root).dot(sk.bodyForward) > 0.5)
+        #expect((bl.ankle - bl.joint).dot(sk.bodyForward) < -1.0)
+        #expect((bl.paw - bl.ankle).dot(sk.bodyForward) > 0.5)
 
-        // 4. Tapered tail: total length 1.3-1.8x trunk length, ~2.5:1 root-to-tip radius ratio
+        // 4. Graceful J-shaped high tail: initial backward extension from rump + high vertical tip near head/ear base + 2.5:1 taper
         let trunkLength = (sk.neck - sk.rump).length
         var tailLength = 0.0
         for i in 1..<sk.tailPoints.count {
             tailLength += (sk.tailPoints[i] - sk.tailPoints[i - 1]).length
         }
         let tailTrunkRatio = tailLength / trunkLength
-        #expect(tailTrunkRatio >= 1.3 && tailTrunkRatio <= 1.8)
+        #expect(tailTrunkRatio >= 1.25 && tailTrunkRatio <= 1.80)
         let taperRatio = sk.tailRadii.first! / sk.tailRadii.last!
         #expect(abs(taperRatio - 2.5) < 0.05)
+
+        let tailBaseBackward = (sk.tailPoints[2] - sk.rump).dot(-sk.bodyForward)
+        #expect(tailBaseBackward > 6.0)
+        #expect(sk.tailPoints.last!.z >= sk.head.z + 5.0)
+    }
+
+    @Test("90-degree pure side-view eyes remain clearly visible as tangent-plane vertical ovals and fade smoothly on back view")
+    func sideViewEyeProjectionAndBackfaceFade() {
+        let projection = Projection3D(elevationDegrees: 23.0, scale: CatSizePreset.medium.scaleFactor)
+        let tail = TailSimulation()
+
+        // 1. Pure 90-degree right profile (yaw = 0)
+        let rightProfile = CatSkeletonBuilder.buildPose(
+            params: .init(
+                behavior: .idle,
+                expression: .normal,
+                bodyYaw: 0.0,
+                headYaw: 0.0,
+                headPitch: 0.0,
+                headRoll: 0.0,
+                bodyRoll: 0.0,
+                gaitPhase: 0.0,
+                tailPhase: 0.0,
+                breathPhase: 0.0,
+                sitBlend: 0.0,
+                lieBlend: 0.0,
+                actionProgress: 0.0,
+                speedNormalized: 0.0,
+                eyeOpenness: 1.0,
+                gazeOffset: .zero,
+                pawTargetDirectionLocal: .unitX
+            ),
+            tailPoints: tail.nodes,
+            tailRadii: tail.radii
+        )
+        let rightNearEye = projection.project(eye: rightProfile.rightEye)
+        let rightFarEye = projection.project(eye: rightProfile.leftEye)
+        #expect(rightNearEye.facing > 0.45 && rightNearEye.facing < 0.65)
+        #expect(rightNearEye.alpha == 1.0)
+        #expect(rightFarEye.facing < 0.0 && rightFarEye.alpha == 0.0)
+        // Foreshortened into a vertical oval (vertical tangent axis > horizontal tangent axis)
+        let rightU = hypot(rightNearEye.vecU.x, rightNearEye.vecU.y)
+        let rightV = hypot(rightNearEye.vecV.x, rightNearEye.vecV.y)
+        #expect(rightU > 0.5 && rightV > rightU)
+
+        // 2. Pure 90-degree left profile (yaw = pi)
+        let leftProfile = CatSkeletonBuilder.buildPose(
+            params: .init(
+                behavior: .idle,
+                expression: .normal,
+                bodyYaw: .pi,
+                headYaw: .pi,
+                headPitch: 0.0,
+                headRoll: 0.0,
+                bodyRoll: 0.0,
+                gaitPhase: 0.0,
+                tailPhase: 0.0,
+                breathPhase: 0.0,
+                sitBlend: 0.0,
+                lieBlend: 0.0,
+                actionProgress: 0.0,
+                speedNormalized: 0.0,
+                eyeOpenness: 1.0,
+                gazeOffset: .zero,
+                pawTargetDirectionLocal: Vec3(x: -1, y: 0, z: 0)
+            ),
+            tailPoints: tail.nodes,
+            tailRadii: tail.radii
+        )
+        let leftNearEye = projection.project(eye: leftProfile.leftEye)
+        let leftFarEye = projection.project(eye: leftProfile.rightEye)
+        #expect(leftNearEye.facing > 0.45 && leftNearEye.facing < 0.65)
+        #expect(leftNearEye.alpha == 1.0)
+        #expect(leftFarEye.facing < 0.0 && leftFarEye.alpha == 0.0)
+
+        // 3. Pure back view (yaw = +pi/2): both eyes cleanly hidden
+        let backView = CatSkeletonBuilder.buildPose(
+            params: .init(
+                behavior: .idle,
+                expression: .normal,
+                bodyYaw: .pi * 0.5,
+                headYaw: .pi * 0.5,
+                headPitch: 0.0,
+                headRoll: 0.0,
+                bodyRoll: 0.0,
+                gaitPhase: 0.0,
+                tailPhase: 0.0,
+                breathPhase: 0.0,
+                sitBlend: 0.0,
+                lieBlend: 0.0,
+                actionProgress: 0.0,
+                speedNormalized: 0.0,
+                eyeOpenness: 1.0,
+                gazeOffset: .zero,
+                pawTargetDirectionLocal: .unitY
+            ),
+            tailPoints: tail.nodes,
+            tailRadii: tail.radii
+        )
+        #expect(projection.project(eye: backView.leftEye).alpha == 0.0)
+        #expect(projection.project(eye: backView.rightEye).alpha == 0.0)
+
+        // 4. Grazing transition zone (facing between 0.04 and 0.18) fades smoothly
+        let grazingPose = CatSkeletonBuilder.buildPose(
+            params: .init(
+                behavior: .idle,
+                expression: .normal,
+                bodyYaw: 0.50,
+                headYaw: 0.50,
+                headPitch: 0.0,
+                headRoll: 0.0,
+                bodyRoll: 0.0,
+                gaitPhase: 0.0,
+                tailPhase: 0.0,
+                breathPhase: 0.0,
+                sitBlend: 0.0,
+                lieBlend: 0.0,
+                actionProgress: 0.0,
+                speedNormalized: 0.0,
+                eyeOpenness: 1.0,
+                gazeOffset: .zero,
+                pawTargetDirectionLocal: .unitX
+            ),
+            tailPoints: tail.nodes,
+            tailRadii: tail.radii
+        )
+        let grazingFrame = projection.project(eye: grazingPose.rightEye)
+        #expect(grazingFrame.facing > 0.04 && grazingFrame.facing < 0.18)
+        #expect(grazingFrame.alpha > 0.0 && grazingFrame.alpha < 1.0)
+    }
+
+    @Test("Large scale (1.85x) stays safely inside 320x320pt overlay bounds across extreme postures")
+    func largeScale320OverlayBoundsSafety() {
+        let largeScale = CatSizePreset.large.scaleFactor
+        let projection = Projection3D(elevationDegrees: 23.0, scale: largeScale)
+        let canvasSize = 320.0
+        let baselineY = canvasSize * 0.36
+        let centerX = canvasSize * 0.5
+
+        var state = MotionState(
+            initialMouseLocation: CGPoint(x: 500, y: 500),
+            blinkIntervalGenerator: { _ in 20.0 }
+        )
+
+        for preview in ActionPreviewKind.allCases {
+            state.setPreviewAction(preview)
+            for _ in 0..<25 {
+                let pose = state.stepActive(mouseLocation: CGPoint(x: 500, y: 500), deltaTime: 0.025)
+                let sk = pose.skeleton
+                let pointsToCheck = [
+                    sk.rump, sk.chest, sk.head,
+                    sk.leftEar.tip, sk.rightEar.tip,
+                    sk.frontLeftLeg.paw, sk.frontRightLeg.paw,
+                    sk.backLeftLeg.paw, sk.backRightLeg.paw
+                ] + sk.tailPoints + pose.particles.map(\.position)
+
+                for pt in pointsToCheck {
+                    let projected = projection.project(pt).screen
+                    let canvasX = centerX + projected.x
+                    let canvasY = baselineY + projected.y
+                    #expect(canvasX >= 10.0 && canvasX <= canvasSize - 10.0)
+                    #expect(canvasY >= 10.0 && canvasY <= canvasSize - 10.0)
+                }
+            }
+        }
     }
 
     @Test("Drag pounce activates past threshold, wakes power saving, and exits on mouseUp or timeout")

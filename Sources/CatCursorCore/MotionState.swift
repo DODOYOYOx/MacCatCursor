@@ -135,7 +135,7 @@ public struct MotionConfiguration: Sendable, Equatable {
     public var dizzyCooldown: TimeInterval
 
     public init(
-        followOffset: CGPoint = CGPoint(x: 34, y: -32),
+        followOffset: CGPoint = CGPoint(x: 42, y: -18),
         followRate: Double = 14.0,
         yawFollowRate: Double = 11.0,
         headYawFollowRate: Double = 16.0,
@@ -1392,7 +1392,7 @@ public struct MotionState: Sendable {
         let toMouse = CGPoint(x: mouseLocation.x - position.x, y: mouseLocation.y - position.y)
         let len = hypot(toMouse.x, toMouse.y)
         let dir = len > 0.01 ? Vec3(x: toMouse.x / len, y: toMouse.y / len, z: 0) : Vec3(x: cos(bodyYaw), y: sin(bodyYaw), z: 0)
-        let basePos = dir * 16.0 + Vec3(x: 0, y: 0, z: 18.0)
+        let basePos = dir * 18.0 + Vec3(x: 0, y: 0, z: 21.0)
         particles.append(
             CatParticle(
                 kind: .pawSpark,
@@ -1418,7 +1418,7 @@ public struct MotionState: Sendable {
                 particles.append(
                     CatParticle(
                         kind: .sleepZ,
-                        position: Vec3(x: 8.5 * cos(headYaw), y: 8.5 * sin(headYaw), z: 21.0),
+                        position: Vec3(x: 10.5 * cos(headYaw), y: 10.5 * sin(headYaw), z: 22.0),
                         progress: 0,
                         scale: tierScale,
                         alpha: 1.0,
@@ -1432,11 +1432,11 @@ public struct MotionState: Sendable {
                 particleSpawnTimer = 0
                 let sideSign = (particleSpawnIndex % 2 == 0) ? 1.0 : -1.0
                 particleSpawnIndex += 1
-                let headSide = Vec3(x: -sin(headYaw), y: cos(headYaw), z: 0) * (12.5 * sideSign)
+                let headSide = Vec3(x: -sin(headYaw), y: cos(headYaw), z: 0) * (12.0 * sideSign)
                 particles.append(
                     CatParticle(
                         kind: .heart,
-                        position: headSide + Vec3(x: 0, y: 0, z: 26.0),
+                        position: headSide + Vec3(x: 0, y: 0, z: 30.0),
                         progress: 0,
                         scale: 0.95,
                         alpha: 1.0,
@@ -1453,7 +1453,7 @@ public struct MotionState: Sendable {
                     particles.append(
                         CatParticle(
                             kind: .star,
-                            position: Vec3(x: cos(angle) * 15.5, y: sin(angle) * 15.5, z: 31.0),
+                            position: Vec3(x: cos(angle) * 15.5, y: sin(angle) * 15.5, z: 32.0),
                             progress: 0,
                             scale: 0.92,
                             alpha: 1.0,
@@ -1493,7 +1493,7 @@ public struct MotionState: Sendable {
                     let headPos = pose.skeleton.head
                     p.position.x = headPos.x + cos(p.rotation) * 15.5
                     p.position.y = headPos.y + sin(p.rotation) * 15.5
-                    p.position.z = headPos.z + 12.5 + sin(p.rotation * 2.0) * 1.6
+                    p.position.z = headPos.z + 15.0 + sin(p.rotation * 2.0) * 1.6
                     p.alpha = 1.0
                 }
             case .pawSpark:

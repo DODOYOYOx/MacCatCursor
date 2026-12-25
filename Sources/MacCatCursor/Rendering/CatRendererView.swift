@@ -82,12 +82,12 @@ private struct ResolvedCGPalette {
         self.starGold = CGColor(red: 0.98, green: 0.74, blue: 0.18, alpha: 1.0)
         self.sleepGray = CGColor(red: 0.44, green: 0.47, blue: 0.53, alpha: 1.0)
         // 7-layer stacked translucent ground shadow (~0.0245/layer -> max ~16% cumulative alpha)
-        self.shadowLayerColor = CGColor(red: 0.04, green: 0.04, blue: 0.06, alpha: 1.0)
+        self.shadowLayerColor = CGColor(red: 0.03, green: 0.03, blue: 0.035, alpha: 1.0)
         self.meowMouthPink = CGColor(red: 0.93, green: 0.44, blue: 0.53, alpha: 1.0)
         self.meowTonguePink = CGColor(red: 0.99, green: 0.69, blue: 0.75, alpha: 1.0)
         self.bubbleInk = CGColor(red: 0.14, green: 0.15, blue: 0.19, alpha: 1.0)
         self.spinnerDotBase = id == .obsidian
-            ? CGColor(red: 0.25, green: 0.27, blue: 0.34, alpha: 1.0)
+            ? CGColor(red: 63.0 / 255.0, green: 63.0 / 255.0, blue: 68.0 / 255.0, alpha: 1.0)
             : CGColor(red: 0.28, green: 0.31, blue: 0.38, alpha: 1.0)
 
         let rampSteps = 8
@@ -98,7 +98,7 @@ private struct ResolvedCGPalette {
         let pawFarTarget = CatRGBA(
             r: p.bellyHighlight.r * 0.87,
             g: p.bellyHighlight.g * 0.87,
-            b: p.bellyHighlight.b * 0.88,
+            b: p.bellyHighlight.b * (id == .obsidian ? 0.87 : 0.88),
             a: p.bellyHighlight.a
         )
         self.pawHighlightDepthRamp = (0..<rampSteps).map { idx in
@@ -108,7 +108,7 @@ private struct ResolvedCGPalette {
         let primaryFarTarget = CatRGBA(
             r: p.primaryPatch.r * 0.86,
             g: p.primaryPatch.g * 0.86,
-            b: p.primaryPatch.b * 0.88,
+            b: p.primaryPatch.b * (id == .obsidian ? 0.86 : 0.88),
             a: p.primaryPatch.a
         )
         self.primaryPatchDepthRamp = (0..<rampSteps).map { idx in
@@ -118,7 +118,7 @@ private struct ResolvedCGPalette {
         let secondaryFarTarget = CatRGBA(
             r: p.secondaryPatch.r * 0.86,
             g: p.secondaryPatch.g * 0.86,
-            b: p.secondaryPatch.b * 0.88,
+            b: p.secondaryPatch.b * (id == .obsidian ? 0.86 : 0.88),
             a: p.secondaryPatch.a
         )
         self.secondaryPatchDepthRamp = (0..<rampSteps).map { idx in
@@ -207,7 +207,16 @@ final class CatRendererView: NSView {
     private var tailLeftEdge: [CGPoint] = []
     private var tailRightEdge: [CGPoint] = []
     private var renderUnits: [DepthRenderUnit] = []
-    private var projectedLimbs: [(root: ProjectedPoint, joint: ProjectedPoint, paw: ProjectedPoint, rUpper: CGFloat, rLower: CGFloat, rPaw: CGFloat)] = []
+    private var projectedLimbs: [(
+        root: ProjectedPoint,
+        joint: ProjectedPoint,
+        ankle: ProjectedPoint,
+        paw: ProjectedPoint,
+        rUpper: CGFloat,
+        rMid: CGFloat,
+        rLower: CGFloat,
+        rPaw: CGFloat
+    )] = []
 
     override var isOpaque: Bool { false }
 
@@ -319,10 +328,11 @@ final class CatRendererView: NSView {
         let projection = Projection3D(elevationDegrees: 23.0, scale: scale)
         let sk = pose.skeleton
         let centerX = bounds.midX + subpixelOffset.x
-        let centerY = bounds.midY + subpixelOffset.y
+        // Ground baseline lowered to ~36% of canvas height so tall ears, J-tail, MEOW!, and stars never clip inside 320x320pt
+        let baselineY = bounds.height * 0.36 + subpixelOffset.y
 
         ctx.saveGState()
-        ctx.translateBy(x: centerX, y: centerY)
+        ctx.translateBy(x: centerX, y: baselineY)
 
         // Prepare reusable projected spine, smooth tail ribbon, limbs, and depth units
         let catBounds = prepareFrameGeometry(skeleton: sk, projection: projection, scale: scale)
@@ -354,7 +364,7 @@ final class CatRendererView: NSView {
             drawWaitThinkingSpinner(skeleton: sk, projection: projection, scale: scale, in: ctx)
         }
         if sk.behaviorState == .meow {
-            drawMeowSpeechBubble(skeleton: sk, projection: projection, scale: scale, in: ctx)
+            drawMeowSpeechBubble(skeleton: sk, projection: projection, scale: scale, baselineY: baselineY, in: ctx)
         }
 
         ctx.restoreGState()
@@ -422,7 +432,7 @@ final class CatRendererView: NSView {
 
         renderUnits.append(DepthRenderUnit(sortDepth: spineMeanDepth, payload: .spine(farFactor: 0.0)))
 
-        // 2. 4 IK Limbs sorted cleanly relative to their spine attachment depth
+        // 2. 4 Articulated 3-segment IK Limbs sorted cleanly relative to their spine attachment depth
         let limbs: [(limb: CatLimbPose, isFront: Bool, refDepth: Double)] = [
             (sk.frontLeftLeg, true, chestDepth),
             (sk.frontRightLeg, true, chestDepth),
@@ -433,17 +443,20 @@ final class CatRendererView: NSView {
         for (idx, entry) in limbs.enumerated() {
             let pRoot = projection.project(entry.limb.root)
             let pJoint = projection.project(entry.limb.joint)
+            let pAnkle = projection.project(entry.limb.ankle)
             let pPaw = projection.project(entry.limb.paw)
             let rUpper = CGFloat(entry.limb.upperRadius * scale)
+            let rMid = CGFloat(entry.limb.midRadius * scale)
             let rLower = CGFloat(entry.limb.lowerRadius * scale)
             let rPaw = CGFloat(entry.limb.pawRadius * scale)
 
-            projectedLimbs.append((pRoot, pJoint, pPaw, rUpper, rLower, rPaw))
+            projectedLimbs.append((pRoot, pJoint, pAnkle, pPaw, rUpper, rMid, rLower, rPaw))
             includeCircle(pRoot.screen, radius: rUpper)
-            includeCircle(pJoint.screen, radius: rLower)
+            includeCircle(pJoint.screen, radius: rMid)
+            includeCircle(pAnkle.screen, radius: rLower)
             includeCircle(pPaw.screen, radius: rPaw)
 
-            let meanDepth = (pRoot.viewDepth + pJoint.viewDepth + pPaw.viewDepth) / 3.0
+            let meanDepth = (pRoot.viewDepth + pJoint.viewDepth + pAnkle.viewDepth + pPaw.viewDepth) / 4.0
             let depthDelta = meanDepth - entry.refDepth
             let isFar = depthDelta > 0.25
             let farFactor = AngleMath.clamp((depthDelta - 0.35) / 4.8, min: 0.0, max: 1.0)
@@ -685,7 +698,7 @@ final class CatRendererView: NSView {
         scale: Double,
         in ctx: CGContext
     ) {
-        let whiteBorder = CGFloat(4.2 * scale)
+        let whiteBorder = CGFloat(sizePreset.stickerBorderWidth)
         fillUnifiedSilhouette(
             skeleton: sk,
             projection: projection,
@@ -696,16 +709,17 @@ final class CatRendererView: NSView {
         )
 
         // Subtle crisp outer rim separation within #F6F6F3 backing for light coats
+        let borderRatio = CGFloat(sizePreset.stickerBorderWidth / 2.90)
         let rimWidth: CGFloat
         switch paletteID {
         case .obsidian:
             rimWidth = 0.0
         case .calicoRagdoll:
-            rimWidth = CGFloat(0.55 * scale)
+            rimWidth = 0.60 * borderRatio
         case .apricotCream:
-            rimWidth = CGFloat(0.35 * scale)
+            rimWidth = 0.40 * borderRatio
         case .smokyBlue:
-            rimWidth = CGFloat(0.28 * scale)
+            rimWidth = 0.32 * borderRatio
         }
         if rimWidth > 0.01 {
             fillUnifiedSilhouette(
@@ -740,10 +754,11 @@ final class CatRendererView: NSView {
             ctx.fillPath()
         }
 
-        // 2. 4 IK Limbs
+        // 2. 4 Articulated 3-segment feline limbs
         for limb in projectedLimbs {
-            fillTaperedCapsule(a: limb.root.screen, ra: limb.rUpper + inflation, b: limb.joint.screen, rb: limb.rLower + inflation, in: ctx)
-            fillTaperedCapsule(a: limb.joint.screen, ra: limb.rLower + inflation, b: limb.paw.screen, rb: limb.rPaw * 0.92 + inflation, in: ctx)
+            fillTaperedCapsule(a: limb.root.screen, ra: limb.rUpper + inflation, b: limb.joint.screen, rb: limb.rMid + inflation, in: ctx)
+            fillTaperedCapsule(a: limb.joint.screen, ra: limb.rMid + inflation, b: limb.ankle.screen, rb: limb.rLower + inflation, in: ctx)
+            fillTaperedCapsule(a: limb.ankle.screen, ra: limb.rLower + inflation, b: limb.paw.screen, rb: limb.rPaw * 0.92 + inflation, in: ctx)
             let pr = limb.rPaw + inflation
             ctx.fillEllipse(in: CGRect(x: limb.paw.screen.x - pr, y: limb.paw.screen.y - pr, width: pr * 2, height: pr * 2))
         }
@@ -853,10 +868,10 @@ final class CatRendererView: NSView {
 
         switch paletteID {
         case .obsidian:
-            // Sleek charcoal-velvet dorsal accent (matte, clean separation)
-            let dorsalPos = projection.project(sk.torso + sk.bodyUp * 4.2).screen
-            let drx = CGFloat(9.5 * scale)
-            let dry = CGFloat(5.4 * scale)
+            // Sleek pure-neutral charcoal dorsal velvet accent (zero blue/gray cast)
+            let dorsalPos = projection.project(sk.torso + sk.bodyUp * 3.6).screen
+            let drx = CGFloat(10.5 * scale)
+            let dry = CGFloat(4.4 * scale)
             ctx.setFillColor(cgPalette.primaryPatch)
             ctx.fillEllipse(in: CGRect(x: dorsalPos.x - drx, y: dorsalPos.y - dry, width: drx * 2, height: dry * 2))
             drawChestBib(skeleton: sk, projection: projection, scale: scale, in: ctx)
@@ -867,7 +882,7 @@ final class CatRendererView: NSView {
             if projection.facingDot(dorsalNormal) > -0.35 && sk.spinePoints.count >= 8 {
                 ctx.setLineCap(.round)
                 ctx.setStrokeColor(cgPalette.stripeAccent)
-                ctx.setLineWidth(CGFloat(2.4 * scale))
+                ctx.setLineWidth(CGFloat(2.1 * scale))
                 for idx in [1, 3, 5, 7] where idx < sk.spinePoints.count {
                     let pt = sk.spinePoints[idx]
                     let r = sk.spineRadii[idx]
@@ -888,16 +903,16 @@ final class CatRendererView: NSView {
 
         case .calicoRagdoll:
             // Crisp ginger-orange shoulder/back block
-            let orangePos = projection.project(sk.torso - sk.bodyLeft * 3.0 + sk.bodyUp * 3.2 + sk.bodyForward * 2.2).screen
-            let orx = CGFloat(8.0 * scale)
-            let ory = CGFloat(6.4 * scale)
+            let orangePos = projection.project(sk.torso - sk.bodyLeft * 2.6 + sk.bodyUp * 2.8 + sk.bodyForward * 2.8).screen
+            let orx = CGFloat(8.2 * scale)
+            let ory = CGFloat(5.6 * scale)
             ctx.setFillColor(cgPalette.primaryPatch)
             ctx.fillEllipse(in: CGRect(x: orangePos.x - orx, y: orangePos.y - ory, width: orx * 2, height: ory * 2))
 
             // Crisp cocoa hip/back block
-            let cocoaPos = projection.project(sk.rump + sk.bodyLeft * 3.1 + sk.bodyUp * 2.6 - sk.bodyForward * 1.0).screen
-            let crx = CGFloat(7.8 * scale)
-            let cry = CGFloat(6.2 * scale)
+            let cocoaPos = projection.project(sk.rump + sk.bodyLeft * 2.7 + sk.bodyUp * 2.4 - sk.bodyForward * 1.2).screen
+            let crx = CGFloat(7.6 * scale)
+            let cry = CGFloat(5.4 * scale)
             ctx.setFillColor(cgPalette.secondaryPatch)
             ctx.fillEllipse(in: CGRect(x: cocoaPos.x - crx, y: cocoaPos.y - cry, width: crx * 2, height: cry * 2))
 
@@ -905,9 +920,9 @@ final class CatRendererView: NSView {
 
         case .smokyBlue:
             // Clean deeper slate dorsal saddle
-            let backPos = projection.project(sk.torso + sk.bodyUp * 4.0).screen
-            let brx = CGFloat(10.5 * scale)
-            let bry = CGFloat(6.0 * scale)
+            let backPos = projection.project(sk.torso + sk.bodyUp * 3.5).screen
+            let brx = CGFloat(10.8 * scale)
+            let bry = CGFloat(5.2 * scale)
             ctx.setFillColor(cgPalette.primaryPatch)
             ctx.fillEllipse(in: CGRect(x: backPos.x - brx, y: backPos.y - bry, width: brx * 2, height: bry * 2))
             drawChestBib(skeleton: sk, projection: projection, scale: scale, in: ctx)
@@ -915,9 +930,9 @@ final class CatRendererView: NSView {
 
         // Exposed soft belly patch when flipped belly-up in dizzy state
         if sk.behaviorState == .dizzy {
-            let bellyPos = projection.project(sk.torso - sk.bodyUp * 4.2).screen
-            let rx = CGFloat(8.2 * scale)
-            let ry = CGFloat(5.8 * scale)
+            let bellyPos = projection.project(sk.torso - sk.bodyUp * 3.6).screen
+            let rx = CGFloat(8.5 * scale)
+            let ry = CGFloat(4.8 * scale)
             ctx.setFillColor(cgPalette.bellyHighlight)
             ctx.fillEllipse(in: CGRect(x: bellyPos.x - rx, y: bellyPos.y - ry, width: rx * 2, height: ry * 2))
         }
@@ -936,9 +951,9 @@ final class CatRendererView: NSView {
         let chestNormal = (sk.bodyForward * 0.85 - sk.bodyUp * 0.35).normalized()
         guard projection.facingDot(chestNormal) > -0.35 else { return }
 
-        let bibPos = projection.project(sk.chest + sk.bodyForward * 4.6 - sk.bodyUp * 1.2).screen
-        let rx = CGFloat(5.8 * scale)
-        let ry = CGFloat(5.2 * scale)
+        let bibPos = projection.project(sk.chest + sk.bodyForward * 4.2 - sk.bodyUp * 0.9).screen
+        let rx = CGFloat(4.8 * scale)
+        let ry = CGFloat(4.4 * scale)
         ctx.setFillColor(cgPalette.bellyHighlight)
         ctx.fillEllipse(in: CGRect(x: bibPos.x - rx, y: bibPos.y - ry, width: rx * 2, height: ry * 2))
     }
@@ -956,8 +971,9 @@ final class CatRendererView: NSView {
 
         ctx.saveGState()
         ctx.setFillColor(coat)
-        fillTaperedCapsule(a: limb.root.screen, ra: limb.rUpper, b: limb.joint.screen, rb: limb.rLower, in: ctx)
-        fillTaperedCapsule(a: limb.joint.screen, ra: limb.rLower, b: limb.paw.screen, rb: limb.rPaw * 0.92, in: ctx)
+        fillTaperedCapsule(a: limb.root.screen, ra: limb.rUpper, b: limb.joint.screen, rb: limb.rMid, in: ctx)
+        fillTaperedCapsule(a: limb.joint.screen, ra: limb.rMid, b: limb.ankle.screen, rb: limb.rLower, in: ctx)
+        fillTaperedCapsule(a: limb.ankle.screen, ra: limb.rLower, b: limb.paw.screen, rb: limb.rPaw * 0.92, in: ctx)
         ctx.fillEllipse(in: CGRect(
             x: limb.paw.screen.x - limb.rPaw,
             y: limb.paw.screen.y - limb.rPaw,
@@ -965,7 +981,7 @@ final class CatRendererView: NSView {
             height: limb.rPaw * 2
         ))
 
-        // Cute milk-white paw sock clipped inside the paw sphere (zero outer dark ring)
+        // Cute paw sock clipped inside the paw sphere (zero outer dark ring)
         let pr = limb.rPaw
         ctx.addEllipse(in: CGRect(x: limb.paw.screen.x - pr, y: limb.paw.screen.y - pr, width: pr * 2, height: pr * 2))
         ctx.clip()
@@ -980,7 +996,7 @@ final class CatRendererView: NSView {
 
         // Delicate soft toe dimple ticks (restrained, open, low contrast)
         ctx.setStrokeColor(cgPalette.occlusionArc)
-        ctx.setLineWidth(CGFloat(0.75 * scale))
+        ctx.setLineWidth(max(0.85, CGFloat(0.70 * scale)))
         ctx.setLineCap(.round)
         ctx.move(to: CGPoint(x: limb.paw.screen.x - pr * 0.28, y: limb.paw.screen.y - pr * 0.72))
         ctx.addLine(to: CGPoint(x: limb.paw.screen.x - pr * 0.28, y: limb.paw.screen.y - pr * 0.34))
@@ -1117,16 +1133,16 @@ final class CatRendererView: NSView {
         // 2. Crisp matte facial patches, muzzle highlight, and forehead tabby stripes (.sourceAtop)
         ctx.setBlendMode(.sourceAtop)
 
-        let crownPatch3D = sk.head + sk.headLeft * 6.2 + sk.headUp * 5.6 + sk.headForward * 1.1
+        let crownPatch3D = sk.head + sk.headLeft * 5.2 + sk.headUp * 4.8 + sk.headForward * 1.0
         let crownPatch2D = projection.project(crownPatch3D).screen
-        let patchR = CGFloat(7.5 * scale)
+        let patchR = CGFloat(6.6 * scale)
         if paletteID == .calicoRagdoll {
             ctx.setFillColor(cgPalette.primaryPatch)
             ctx.fillEllipse(in: CGRect(x: crownPatch2D.x - patchR, y: crownPatch2D.y - patchR * 0.9, width: patchR * 2, height: patchR * 1.8))
 
-            let rightPatch3D = sk.head - sk.headLeft * 6.2 + sk.headUp * 5.2 - sk.headForward * 1.0
+            let rightPatch3D = sk.head - sk.headLeft * 5.2 + sk.headUp * 4.4 - sk.headForward * 0.9
             let rightPatch2D = projection.project(rightPatch3D).screen
-            let r2 = CGFloat(6.2 * scale)
+            let r2 = CGFloat(5.4 * scale)
             ctx.setFillColor(cgPalette.secondaryPatch)
             ctx.fillEllipse(in: CGRect(x: rightPatch2D.x - r2, y: rightPatch2D.y - r2 * 0.92, width: r2 * 2, height: r2 * 1.84))
         } else if paletteID == .apricotCream {
@@ -1142,11 +1158,11 @@ final class CatRendererView: NSView {
                 ctx.setAlpha(0.55)
             }
             ctx.setStrokeColor(cgPalette.stripeAccent)
-            ctx.setLineWidth(CGFloat(1.7 * scale))
+            ctx.setLineWidth(CGFloat(1.5 * scale))
             ctx.setLineCap(.round)
-            for lat in [-2.5, 0.0, 2.5] {
-                let top3D = sk.head + sk.headForward * 5.8 + sk.headUp * 9.0 + sk.headLeft * lat
-                let bot3D = sk.head + sk.headForward * 8.6 + sk.headUp * (lat == 0 ? 5.2 : 6.0) + sk.headLeft * lat
+            for lat in [-2.2, 0.0, 2.2] {
+                let top3D = sk.head + sk.headForward * 5.0 + sk.headUp * 7.8 + sk.headLeft * lat
+                let bot3D = sk.head + sk.headForward * 7.6 + sk.headUp * (lat == 0 ? 4.4 : 5.2) + sk.headLeft * lat
                 let pTop = projection.project(top3D).screen
                 let pBot = projection.project(bot3D).screen
                 ctx.move(to: pTop)
@@ -1184,7 +1200,7 @@ final class CatRendererView: NSView {
         let pNeck = projection.project(sk.neck)
         let pMuzzle = projection.project(sk.muzzle).screen
         let mr = CGFloat(sk.muzzleRadius * scale)
-        let rimWidth = max(1.0, CGFloat(1.20 * scale))
+        let rimWidth = max(1.0, CGFloat(1.15 * min(scale, 1.45)))
 
         ctx.saveGState()
         ctx.setStrokeColor(cgPalette.occlusionArc)
@@ -1195,11 +1211,11 @@ final class CatRendererView: NSView {
         // 1. Chin-over-chest occlusion arc when head overlaps chest/neck in front or 3/4 view
         if pHead.viewDepth < pNeck.viewDepth - 0.4 && projection.facingDot(sk.headForward) > -0.15 {
             let chinCenter = CGPoint(x: pMuzzle.x, y: pMuzzle.y - mr * 0.84)
-            let arcSpan = CGFloat(5.6 * scale)
-            ctx.move(to: CGPoint(x: chinCenter.x - arcSpan, y: chinCenter.y + CGFloat(1.2 * scale)))
+            let arcSpan = CGFloat(4.8 * scale)
+            ctx.move(to: CGPoint(x: chinCenter.x - arcSpan, y: chinCenter.y + CGFloat(1.0 * scale)))
             ctx.addQuadCurve(
-                to: CGPoint(x: chinCenter.x + arcSpan, y: chinCenter.y + CGFloat(1.2 * scale)),
-                control: CGPoint(x: chinCenter.x, y: chinCenter.y - CGFloat(1.6 * scale))
+                to: CGPoint(x: chinCenter.x + arcSpan, y: chinCenter.y + CGFloat(1.0 * scale)),
+                control: CGPoint(x: chinCenter.x, y: chinCenter.y - CGFloat(1.4 * scale))
             )
             ctx.strokePath()
         }
@@ -1236,6 +1252,25 @@ final class CatRendererView: NSView {
             }
         }
 
+        // 3. Restrained near-side hip/thigh crease arc in side & 3/4 profile views so Z-fold hind leg reads cleanly
+        let sideViewFactor = abs(projection.facingDot(sk.bodyLeft))
+        if sideViewFactor > 0.45 && sk.behaviorState != .roll && sk.behaviorState != .dizzy && projectedLimbs.count >= 4 {
+            let leftIsNear = projection.facingDot(sk.bodyLeft) > 0
+            let nearHindIdx = leftIsNear ? 2 : 3
+            let hind = projectedLimbs[nearHindIdx]
+            let hipPt = hind.root.screen
+            let kneePt = hind.joint.screen
+            let midPt = CGPoint(x: (hipPt.x + kneePt.x) * 0.5, y: (hipPt.y + kneePt.y) * 0.5)
+            let forwardSign: CGFloat = kneePt.x >= hipPt.x ? 1.0 : -1.0
+            let thighR = hind.rUpper * 0.95
+            ctx.move(to: CGPoint(x: hipPt.x + forwardSign * thighR * 0.35, y: hipPt.y + thighR * 0.55))
+            ctx.addQuadCurve(
+                to: CGPoint(x: kneePt.x + forwardSign * thighR * 0.25, y: kneePt.y - thighR * 0.10),
+                control: CGPoint(x: midPt.x + forwardSign * thighR * 0.72, y: midPt.y + thighR * 0.35)
+            )
+            ctx.strokePath()
+        }
+
         ctx.restoreGState()
     }
 
@@ -1253,13 +1288,13 @@ final class CatRendererView: NSView {
 
         // 1. Clean matte rosy cheeks
         for side in [1.0, -1.0] {
-            let cheekPos = sk.head + f * 7.8 + l * (6.8 * side) - u * 2.4
+            let cheekPos = sk.head + f * 6.8 + l * (5.9 * side) - u * 2.0
             let cheekNormal = (f * 0.72 + l * (0.68 * side) - u * 0.08).normalized()
             let vis = projection.facingDot(cheekNormal)
             if vis > 0.08 {
                 let pt = projection.project(cheekPos).screen
-                let w = CGFloat(4.8 * scale * (0.50 + 0.50 * vis))
-                let h = CGFloat(2.9 * scale)
+                let w = CGFloat(4.2 * scale * (0.50 + 0.50 * vis))
+                let h = CGFloat(2.5 * scale)
                 ctx.saveGState()
                 ctx.setFillColor(cgPalette.cheekBlush)
                 ctx.setAlpha(CGFloat(AngleMath.clamp(vis, min: 0.25, max: 1.0)))
@@ -1268,32 +1303,26 @@ final class CatRendererView: NSView {
             }
         }
 
-        // 2. Big, low-set, wide-spaced 3D Eyes (20-22% of head half-width)
-        for side in [1.0, -1.0] {
-            let eyePos = sk.head + f * 10.6 + l * (5.3 * side) + u * 0.4
-            let eyeNormal = (f * 0.85 + l * (0.48 * side) + u * 0.08).normalized()
-            let vis = projection.facingDot(eyeNormal)
-            if vis > 0.02 {
-                let pt = projection.project(eyePos).screen
-                draw3DEye(
-                    at: pt,
-                    visibility: vis,
-                    expression: sk.expression,
-                    eyeOpenness: sk.eyeOpenness,
-                    gazeOffset: sk.gazeOffset,
-                    scale: scale,
-                    in: ctx
-                )
-            }
+        // 2. 3D spherical tangent-plane projected Eyes (visible in 90-deg pure profile, smooth backface fade)
+        for eye in [sk.leftEye, sk.rightEye] {
+            draw3DEye(
+                eye: eye,
+                projection: projection,
+                expression: sk.expression,
+                eyeOpenness: sk.eyeOpenness,
+                gazeOffset: sk.gazeOffset,
+                scale: scale,
+                in: ctx
+            )
         }
 
         // 3. Cute Coral Nose
-        let nosePos = sk.head + f * 11.6 - u * 1.9
+        let nosePos = sk.head + f * 10.3 - u * 1.7
         let noseVis = projection.facingDot((f * 0.98 - u * 0.15).normalized())
         if noseVis > 0.05 {
             let pt = projection.project(nosePos).screen
-            let nw = CGFloat(2.6 * scale * (0.4 + 0.6 * noseVis))
-            let nh = CGFloat(1.8 * scale)
+            let nw = CGFloat(2.3 * scale * (0.4 + 0.6 * noseVis))
+            let nh = CGFloat(1.6 * scale)
             ctx.saveGState()
             ctx.setFillColor(cgPalette.nose)
             ctx.move(to: CGPoint(x: pt.x - nw * 0.5, y: pt.y + nh * 0.3))
@@ -1305,14 +1334,14 @@ final class CatRendererView: NSView {
         }
 
         // 4. Clean "w" Mouth OR Open Pink "MEOW!" Mouth with little tongue
-        let mouthPos = sk.head + f * 11.0 - u * 3.7
+        let mouthPos = sk.head + f * 9.8 - u * 3.3
         let mouthVis = projection.facingDot((f * 0.92 - u * 0.25).normalized())
         if mouthVis > 0.08 {
             let pt = projection.project(mouthPos).screen
             let foreshorten = CGFloat(0.45 + 0.55 * mouthVis)
             if sk.expression == .meow {
-                let ow = CGFloat(3.4 * scale) * foreshorten
-                let oh = CGFloat(3.6 * scale)
+                let ow = CGFloat(3.0 * scale) * foreshorten
+                let oh = CGFloat(3.2 * scale)
                 let mouthRect = CGRect(x: pt.x - ow * 0.5, y: pt.y - oh * 0.65, width: ow, height: oh)
                 ctx.saveGState()
                 ctx.setFillColor(cgPalette.meowMouthPink)
@@ -1330,15 +1359,15 @@ final class CatRendererView: NSView {
                 ))
 
                 ctx.setStrokeColor(cgPalette.facialStroke)
-                ctx.setLineWidth(max(1.0, CGFloat(1.15 * scale)))
+                ctx.setLineWidth(max(1.0, CGFloat(1.05 * min(scale, 1.55))))
                 ctx.strokeEllipse(in: mouthRect)
                 ctx.restoreGState()
             } else {
-                let mw = CGFloat(2.5 * scale) * foreshorten
-                let mh = CGFloat(1.45 * scale)
+                let mw = CGFloat(2.2 * scale) * foreshorten
+                let mh = CGFloat(1.3 * scale)
                 ctx.saveGState()
                 ctx.setStrokeColor(cgPalette.facialStroke)
-                ctx.setLineWidth(max(1.0, CGFloat(1.20 * scale)))
+                ctx.setLineWidth(max(1.0, CGFloat(1.10 * min(scale, 1.55))))
                 ctx.setLineCap(.round)
                 ctx.setLineJoin(.round)
                 ctx.move(to: CGPoint(x: pt.x - mw, y: pt.y))
@@ -1352,15 +1381,15 @@ final class CatRendererView: NSView {
         // 5. Crisp 3D Whiskers
         ctx.saveGState()
         ctx.setStrokeColor(cgPalette.whisker)
-        ctx.setLineWidth(max(0.85, CGFloat(0.92 * scale)))
+        ctx.setLineWidth(max(0.85, CGFloat(0.85 * min(scale, 1.55))))
         ctx.setLineCap(.round)
         for side in [1.0, -1.0] {
             let sideNormal = (f * 0.55 + l * (0.83 * side)).normalized()
             if projection.facingDot(sideNormal) > -0.18 {
-                let root1 = projection.project(sk.head + f * 8.4 + l * (7.2 * side) - u * 1.7).screen
-                let tip1 = projection.project(sk.head + f * 7.0 + l * (14.2 * side) - u * 0.8).screen
-                let root2 = projection.project(sk.head + f * 8.2 + l * (7.3 * side) - u * 3.1).screen
-                let tip2 = projection.project(sk.head + f * 6.6 + l * (13.8 * side) - u * 3.9).screen
+                let root1 = projection.project(sk.head + f * 7.3 + l * (6.2 * side) - u * 1.5).screen
+                let tip1 = projection.project(sk.head + f * 5.8 + l * (12.4 * side) - u * 0.7).screen
+                let root2 = projection.project(sk.head + f * 7.1 + l * (6.3 * side) - u * 2.7).screen
+                let tip2 = projection.project(sk.head + f * 5.5 + l * (12.0 * side) - u * 3.4).screen
                 ctx.move(to: root1)
                 ctx.addLine(to: tip1)
                 ctx.move(to: root2)
@@ -1372,142 +1401,156 @@ final class CatRendererView: NSView {
     }
 
     private func draw3DEye(
-        at center: CGPoint,
-        visibility: Double,
+        eye: CatEyeSurfacePose,
+        projection: Projection3D,
         expression: CatFacialExpression,
         eyeOpenness: Double,
         gazeOffset: CGPoint,
         scale: Double,
         in ctx: CGContext
     ) {
-        let foreshorten = CGFloat(0.42 + 0.58 * AngleMath.clamp(visibility, min: 0, max: 1))
-        // Radius ~2.8 (21.5% of 13.0 head half-width) -> diameter 5.6
-        let w = CGFloat(5.6 * scale) * foreshorten
-        let h = CGFloat(6.1 * scale)
+        let frame = projection.project(eye: eye)
+        guard frame.facing > 0.04, frame.alpha > 0.01 else { return }
+
+        var xform = frame.affineTransform
+        let rx: CGFloat = 2.60
+        let ry: CGFloat = 2.85
+        let strokeScale = CGFloat(min(scale, 1.55))
+
+        func fillMapped(_ path: CGPath, color: CGColor) {
+            guard let mapped = path.copy(using: &xform) else { return }
+            ctx.setFillColor(color)
+            ctx.addPath(mapped)
+            ctx.fillPath()
+        }
+
+        func strokeMapped(_ path: CGPath, color: CGColor, width: CGFloat) {
+            guard let mapped = path.copy(using: &xform) else { return }
+            ctx.setStrokeColor(color)
+            ctx.setLineWidth(width)
+            ctx.addPath(mapped)
+            ctx.strokePath()
+        }
 
         ctx.saveGState()
+        ctx.setAlpha(CGFloat(frame.alpha))
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
         switch expression {
         case .happy:
-            // Crisp upward smile arcs ^ ^
-            ctx.setStrokeColor(cgPalette.facialStroke)
-            ctx.setLineWidth(max(1.2, CGFloat(1.75 * scale)))
-            ctx.setLineCap(.round)
-            ctx.move(to: CGPoint(x: center.x - w * 0.52, y: center.y - h * 0.14))
-            ctx.addQuadCurve(
-                to: CGPoint(x: center.x + w * 0.52, y: center.y - h * 0.14),
-                control: CGPoint(x: center.x, y: center.y + h * 0.58)
+            // Crisp upward smile arcs ^ ^ projected on skull tangent plane
+            let path = CGMutablePath()
+            path.move(to: CGPoint(x: -rx * 0.96, y: -ry * 0.25))
+            path.addQuadCurve(
+                to: CGPoint(x: rx * 0.96, y: -ry * 0.25),
+                control: CGPoint(x: 0, y: ry * 1.05)
             )
-            ctx.strokePath()
+            strokeMapped(path, color: cgPalette.facialStroke, width: max(1.2, 1.55 * strokeScale))
 
         case .blink, .sleepy:
-            // Gentle downward sleeping arcs u u
-            ctx.setStrokeColor(cgPalette.facialStroke)
-            ctx.setLineWidth(max(1.2, CGFloat(1.60 * scale)))
-            ctx.setLineCap(.round)
-            ctx.move(to: CGPoint(x: center.x - w * 0.50, y: center.y + h * 0.05))
-            ctx.addQuadCurve(
-                to: CGPoint(x: center.x + w * 0.50, y: center.y + h * 0.05),
-                control: CGPoint(x: center.x, y: center.y - h * 0.42)
+            // Gentle downward sleeping arcs u u projected on skull tangent plane
+            let path = CGMutablePath()
+            path.move(to: CGPoint(x: -rx * 0.92, y: ry * 0.10))
+            path.addQuadCurve(
+                to: CGPoint(x: rx * 0.92, y: ry * 0.10),
+                control: CGPoint(x: 0, y: -ry * 0.78)
             )
-            ctx.strokePath()
+            strokeMapped(path, color: cgPalette.facialStroke, width: max(1.2, 1.45 * strokeScale))
 
         case .dizzy:
-            // Crisp dizzy spirals @ @
-            ctx.setStrokeColor(cgPalette.facialStroke)
-            ctx.setLineWidth(max(1.1, CGFloat(1.30 * scale)))
-            ctx.setLineCap(.round)
+            // Crisp dizzy spirals @ @ projected on skull tangent plane
+            let path = CGMutablePath()
             let turns = 2.0
             let steps = 20
+            let maxR = min(rx, ry) * 0.94
             for step in 0...steps {
                 let t = CGFloat(step) / CGFloat(steps)
                 let angle = t * CGFloat.pi * 2.0 * CGFloat(turns)
-                let r = t * (min(w, h) * 0.50)
-                let pt = CGPoint(x: center.x + cos(angle) * r, y: center.y + sin(angle) * r)
+                let r = t * maxR
+                let pt = CGPoint(x: cos(angle) * r, y: sin(angle) * r)
                 if step == 0 {
-                    ctx.move(to: pt)
+                    path.move(to: pt)
                 } else {
-                    ctx.addLine(to: pt)
+                    path.addLine(to: pt)
                 }
             }
-            ctx.strokePath()
+            strokeMapped(path, color: cgPalette.facialStroke, width: max(1.1, 1.20 * strokeScale))
 
         case .normal, .meow:
-            let openH = h * CGFloat(max(0.24, eyeOpenness))
-            let pupilShift = CGPoint(
-                x: gazeOffset.x * CGFloat(0.85 * scale) * foreshorten,
-                y: gazeOffset.y * CGFloat(0.60 * scale)
-            )
+            let openRy = ry * CGFloat(max(0.24, eyeOpenness))
+            let shiftX = gazeOffset.x * 0.52
+            let shiftY = gazeOffset.y * 0.40
             let eyeRect = CGRect(
-                x: center.x - w * 0.5 + pupilShift.x * 0.32,
-                y: center.y - openH * 0.5 + pupilShift.y * 0.32,
-                width: w,
-                height: openH
+                x: -rx + shiftX * 0.35,
+                y: -openRy + shiftY * 0.35,
+                width: rx * 2.0,
+                height: openRy * 2.0
             )
 
             switch cgPalette.eyeStyle {
             case .cleanAmberOrb:
-                // Obsidian signature: ultra-clean luminous amber-gold round orb/ring without cluttered pupils
+                // Obsidian signature: ultra-clean luminous #EAB73C warm amber-gold orb/ring without cluttered pupils
                 if let irisColor = cgPalette.eyeIris {
-                    ctx.setFillColor(irisColor)
-                    ctx.fillEllipse(in: eyeRect)
+                    let orbPath = CGPath(ellipseIn: eyeRect, transform: nil)
+                    fillMapped(orbPath, color: irisColor)
 
-                    // Subtle inner warm-gold ring accent for crisp graphic depth
-                    let ringRect = eyeRect.insetBy(dx: w * 0.19, dy: openH * 0.19)
-                    if ringRect.width > 1.2 && ringRect.height > 1.2 {
-                        ctx.setStrokeColor(CGColor(red: 0.85, green: 0.53, blue: 0.06, alpha: 0.55))
-                        ctx.setLineWidth(max(0.85, CGFloat(0.95 * scale)))
-                        ctx.strokeEllipse(in: ringRect)
+                    let ringRect = eyeRect.insetBy(dx: rx * 0.36, dy: openRy * 0.36)
+                    if ringRect.width > 0.6 && ringRect.height > 0.6 {
+                        let ringPath = CGPath(ellipseIn: ringRect, transform: nil)
+                        strokeMapped(
+                            ringPath,
+                            color: CGColor(red: 0.76, green: 0.47, blue: 0.05, alpha: 0.50),
+                            width: max(0.85, 0.90 * strokeScale)
+                        )
                     }
                 }
                 if eyeOpenness > 0.45 {
-                    let spR = CGFloat(0.95 * scale) * min(1.0, foreshorten + 0.25)
-                    let spCenter = CGPoint(
-                        x: eyeRect.midX - w * 0.18 + pupilShift.x * 0.25,
-                        y: eyeRect.midY + openH * 0.20 + pupilShift.y * 0.25
+                    let spR: CGFloat = 0.76
+                    let spRect = CGRect(
+                        x: eyeRect.midX - rx * 0.34 + shiftX * 0.20 - spR,
+                        y: eyeRect.midY + openRy * 0.34 + shiftY * 0.20 - spR,
+                        width: spR * 2.0,
+                        height: spR * 2.0
                     )
-                    ctx.setFillColor(cgPalette.sparkleWhite)
-                    ctx.fillEllipse(in: CGRect(x: spCenter.x - spR, y: spCenter.y - spR, width: spR * 2, height: spR * 2))
+                    fillMapped(CGPath(ellipseIn: spRect, transform: nil), color: cgPalette.sparkleWhite)
                 }
 
             case .pupilWithEyelid:
                 if let irisColor = cgPalette.eyeIris {
-                    ctx.setFillColor(irisColor)
-                    ctx.fillEllipse(in: eyeRect)
+                    fillMapped(CGPath(ellipseIn: eyeRect, transform: nil), color: irisColor)
 
-                    let pupilW = w * 0.64
-                    let pupilH = openH * 0.76
+                    let pupilW = eyeRect.width * 0.62
+                    let pupilH = eyeRect.height * 0.74
                     let pupilRect = CGRect(
-                        x: eyeRect.midX - pupilW * 0.5 + pupilShift.x * 0.18,
-                        y: eyeRect.midY - pupilH * 0.5 + pupilShift.y * 0.18,
+                        x: eyeRect.midX - pupilW * 0.5 + shiftX * 0.18,
+                        y: eyeRect.midY - pupilH * 0.5 + shiftY * 0.18,
                         width: pupilW,
                         height: pupilH
                     )
-                    ctx.setFillColor(cgPalette.outline)
-                    ctx.fillEllipse(in: pupilRect)
+                    fillMapped(CGPath(ellipseIn: pupilRect, transform: nil), color: cgPalette.outline)
                 } else {
-                    ctx.setFillColor(cgPalette.outline)
-                    ctx.fillEllipse(in: eyeRect)
+                    fillMapped(CGPath(ellipseIn: eyeRect, transform: nil), color: cgPalette.outline)
                 }
 
-                // Crisp upper eyelid arc
-                ctx.setStrokeColor(cgPalette.outline)
-                ctx.setLineWidth(max(1.0, CGFloat(1.25 * scale)))
-                ctx.setLineCap(.round)
-                ctx.move(to: CGPoint(x: eyeRect.minX - w * 0.04, y: eyeRect.midY + openH * 0.12))
-                ctx.addQuadCurve(
-                    to: CGPoint(x: eyeRect.maxX + w * 0.04, y: eyeRect.midY + openH * 0.12),
-                    control: CGPoint(x: eyeRect.midX, y: eyeRect.maxY + openH * 0.14)
+                // Crisp upper eyelid arc projected onto skull surface
+                let lidPath = CGMutablePath()
+                lidPath.move(to: CGPoint(x: eyeRect.minX - rx * 0.06, y: eyeRect.midY + openRy * 0.24))
+                lidPath.addQuadCurve(
+                    to: CGPoint(x: eyeRect.maxX + rx * 0.06, y: eyeRect.midY + openRy * 0.24),
+                    control: CGPoint(x: eyeRect.midX, y: eyeRect.maxY + openRy * 0.28)
                 )
-                ctx.strokePath()
+                strokeMapped(lidPath, color: cgPalette.outline, width: max(1.0, 1.15 * strokeScale))
 
                 if eyeOpenness > 0.45 {
-                    let spR = CGFloat(1.05 * scale) * min(1.0, foreshorten + 0.25)
-                    let spCenter = CGPoint(
-                        x: eyeRect.midX - w * 0.16 + pupilShift.x * 0.30,
-                        y: eyeRect.midY + openH * 0.18 + pupilShift.y * 0.30
+                    let spR: CGFloat = 0.82
+                    let spRect = CGRect(
+                        x: eyeRect.midX - rx * 0.30 + shiftX * 0.24 - spR,
+                        y: eyeRect.midY + openRy * 0.32 + shiftY * 0.24 - spR,
+                        width: spR * 2.0,
+                        height: spR * 2.0
                     )
-                    ctx.setFillColor(cgPalette.sparkleWhite)
-                    ctx.fillEllipse(in: CGRect(x: spCenter.x - spR, y: spCenter.y - spR, width: spR * 2, height: spR * 2))
+                    fillMapped(CGPath(ellipseIn: spRect, transform: nil), color: cgPalette.sparkleWhite)
                 }
             }
         }
@@ -1575,9 +1618,11 @@ final class CatRendererView: NSView {
             ctx.addLine(to: CGPoint(x: center.x + h * 0.8, y: center.y - h))
         }
 
+        let borderScale = CGFloat(sizePreset.stickerBorderWidth / 2.90)
+
         // Warm-white (#F6F6F3) sticker outline behind gray Z
         ctx.setStrokeColor(cgPalette.stickerBorder)
-        ctx.setLineWidth(strokeW + CGFloat(3.0 * scale))
+        ctx.setLineWidth(strokeW + 2.4 * borderScale)
         addZPath()
         ctx.strokePath()
 
@@ -1621,9 +1666,11 @@ final class CatRendererView: NSView {
             ctx.closePath()
         }
 
+        let borderScale = CGFloat(sizePreset.stickerBorderWidth / 2.90)
+
         // Warm-white (#F6F6F3) sticker outline
         ctx.setStrokeColor(cgPalette.stickerBorder)
-        ctx.setLineWidth(CGFloat(2.8 * scale))
+        ctx.setLineWidth(2.4 * borderScale)
         addHeartPath()
         ctx.strokePath()
 
@@ -1655,9 +1702,11 @@ final class CatRendererView: NSView {
             ctx.closePath()
         }
 
+        let borderScale = CGFloat(sizePreset.stickerBorderWidth / 2.90)
+
         // Warm-white (#F6F6F3) sticker outline
         ctx.setStrokeColor(cgPalette.stickerBorder)
-        ctx.setLineWidth(CGFloat(2.6 * scale))
+        ctx.setLineWidth(2.2 * borderScale)
         addStarPath()
         ctx.strokePath()
 
@@ -1685,8 +1734,10 @@ final class CatRendererView: NSView {
             }
         }
 
+        let borderScale = CGFloat(sizePreset.stickerBorderWidth / 2.90)
+
         ctx.setStrokeColor(cgPalette.stickerBorder)
-        ctx.setLineWidth(rayW + CGFloat(2.4 * scale))
+        ctx.setLineWidth(rayW + 2.2 * borderScale)
         addSparkPaths()
         ctx.strokePath()
 
@@ -1706,8 +1757,9 @@ final class CatRendererView: NSView {
         let pBody = projection.project(sk.torso).screen
         let phase = sk.actionProgress * .pi * 8.0
         let jitter = CGFloat(sin(phase) * 1.4 * scale)
-        let bodySpan = CGFloat(18.5 * scale)
-        let arcStroke = max(1.2, CGFloat(1.65 * scale))
+        let bodySpan = CGFloat(17.5 * scale)
+        let arcStroke = max(1.2, CGFloat(1.50 * min(scale, 1.55)))
+        let borderScale = CGFloat(sizePreset.stickerBorderWidth / 2.90)
 
         ctx.saveGState()
         ctx.setLineCap(.round)
@@ -1716,17 +1768,17 @@ final class CatRendererView: NSView {
         for side in [-1.0, 1.0] {
             let s = CGFloat(side)
             for tier in 0..<2 {
-                let xBase = pBody.x + s * (bodySpan + CGFloat(tier) * CGFloat(4.2 * scale)) + jitter * s
+                let xBase = pBody.x + s * (bodySpan + CGFloat(tier) * CGFloat(3.8 * scale)) + jitter * s
                 let yMid = pBody.y + CGFloat(2.0 * scale) + CGFloat(tier) * CGFloat(1.2 * scale)
-                let halfH = CGFloat((7.2 - Double(tier) * 2.0) * scale)
-                let bend = s * CGFloat(3.4 * scale)
+                let halfH = CGFloat((6.8 - Double(tier) * 1.8) * scale)
+                let bend = s * CGFloat(3.0 * scale)
 
                 let topPt = CGPoint(x: xBase - bend * 0.4, y: yMid + halfH)
                 let botPt = CGPoint(x: xBase - bend * 0.4, y: yMid - halfH)
                 let ctrl = CGPoint(x: xBase + bend, y: yMid)
 
                 ctx.setStrokeColor(cgPalette.stickerBorder)
-                ctx.setLineWidth(arcStroke + CGFloat(2.8 * scale))
+                ctx.setLineWidth(arcStroke + 2.4 * borderScale)
                 ctx.move(to: botPt)
                 ctx.addQuadCurve(to: topPt, control: ctrl)
                 ctx.strokePath()
@@ -1752,10 +1804,11 @@ final class CatRendererView: NSView {
             projection.project(sk.leftEar.tip).screen.y,
             projection.project(sk.rightEar.tip).screen.y
         )
-        let center = CGPoint(x: pHead.x, y: max(pHead.y + CGFloat(20.0 * scale), earTopY + CGFloat(11.0 * scale)))
-        let ringRadius = CGFloat(6.8 * scale)
+        let center = CGPoint(x: pHead.x, y: max(pHead.y + CGFloat(18.0 * scale), earTopY + CGFloat(8.5 * scale)))
+        let ringRadius = CGFloat(5.6 * scale)
         let dotCount = 8
         let spinPhase = CACurrentMediaTime() * 4.4
+        let borderScale = CGFloat(sizePreset.stickerBorderWidth / 2.90)
 
         ctx.saveGState()
         for idx in 0..<dotCount {
@@ -1766,8 +1819,8 @@ final class CatRendererView: NSView {
                 y: center.y + CGFloat(sin(angle)) * ringRadius
             )
             let fade = CGFloat(0.25 + 0.75 * (1.0 - frac))
-            let dotR = CGFloat((1.15 + 0.75 * (1.0 - frac)) * scale)
-            let haloR = dotR + CGFloat(1.3 * scale)
+            let dotR = CGFloat((1.05 + 0.65 * (1.0 - frac)) * min(scale, 1.65))
+            let haloR = dotR + 1.15 * borderScale
 
             ctx.setAlpha(fade)
             ctx.setFillColor(cgPalette.stickerBorder)
@@ -1783,6 +1836,7 @@ final class CatRendererView: NSView {
         skeleton sk: CatSkeletonPose,
         projection: Projection3D,
         scale: Double,
+        baselineY: CGFloat,
         in ctx: CGContext
     ) {
         let pHead = projection.project(sk.head).screen
@@ -1795,21 +1849,23 @@ final class CatRendererView: NSView {
         let fadeOut = AngleMath.smoothstep(min(1.0, (1.0 - p) / 0.16))
         let popScale = CGFloat(0.76 + 0.24 * popIn)
         let alpha = CGFloat(min(popIn, fadeOut))
-        let bob = CGFloat(sin(p * .pi * 4.0) * 1.6 * scale)
+        let bob = CGFloat(sin(p * .pi * 4.0) * 1.4 * scale)
         guard alpha > 0.02 else { return }
 
-        let bubbleW = CGFloat(56.0 * scale) * popScale
-        let bubbleH = CGFloat(24.0 * scale) * popScale
-        let tailH = CGFloat(6.5 * scale) * popScale
+        let uiScale = CGFloat(min(scale, 1.65))
+        let bubbleW = 54.0 * uiScale * popScale
+        let bubbleH = 22.0 * uiScale * popScale
+        let tailH = 6.0 * uiScale * popScale
 
-        // Clamp strictly inside centered 320x320pt bounds so MEOW! never clips at 1.24x scale
+        // Clamp strictly inside 320x320pt bounds relative to shifted baselineY so MEOW! never clips even at large scale
         let halfW = bounds.width * 0.5 - 10.0
-        let halfH = bounds.height * 0.5 - 10.0
-        let desiredCenterX = pHead.x + CGFloat(10.0 * scale)
-        let desiredBottomY = max(pHead.y + CGFloat(24.0 * scale), earTopY + CGFloat(8.0 * scale)) + bob
+        let minAllowedY = -baselineY + tailH + 8.0
+        let maxAllowedY = (bounds.height - baselineY) - bubbleH - 8.0
+        let desiredCenterX = pHead.x + 8.0 * uiScale
+        let desiredBottomY = max(pHead.y + 20.0 * uiScale, earTopY + 6.5 * uiScale) + bob
 
         let clampedX = max(-halfW + bubbleW * 0.5, min(halfW - bubbleW * 0.5, desiredCenterX))
-        let clampedBottomY = max(-halfH + tailH + 2.0, min(halfH - bubbleH, desiredBottomY))
+        let clampedBottomY = max(minAllowedY, min(maxAllowedY, desiredBottomY))
 
         let bubbleRect = CGRect(
             x: clampedX - bubbleW * 0.5,
@@ -1817,10 +1873,10 @@ final class CatRendererView: NSView {
             width: bubbleW,
             height: bubbleH
         )
-        let cornerR = min(bubbleH * 0.44, CGFloat(10.0 * scale))
-        let tailTip = CGPoint(x: max(bubbleRect.minX + cornerR + 4, min(bubbleRect.maxX - cornerR - 4, pHead.x + CGFloat(2.0 * scale))), y: bubbleRect.minY - tailH)
-        let tailLeft = CGPoint(x: tailTip.x - CGFloat(4.0 * scale), y: bubbleRect.minY + 0.5)
-        let tailRight = CGPoint(x: tailTip.x + CGFloat(5.0 * scale), y: bubbleRect.minY + 0.5)
+        let cornerR = min(bubbleH * 0.44, 9.5 * uiScale)
+        let tailTip = CGPoint(x: max(bubbleRect.minX + cornerR + 4, min(bubbleRect.maxX - cornerR - 4, pHead.x + 2.0 * uiScale)), y: bubbleRect.minY - tailH)
+        let tailLeft = CGPoint(x: tailTip.x - 3.8 * uiScale, y: bubbleRect.minY + 0.5)
+        let tailRight = CGPoint(x: tailTip.x + 4.8 * uiScale, y: bubbleRect.minY + 0.5)
 
         let bubblePath = CGMutablePath()
         bubblePath.addRoundedRect(in: bubbleRect, cornerWidth: cornerR, cornerHeight: cornerR)
@@ -1831,6 +1887,8 @@ final class CatRendererView: NSView {
         tailPath.addLine(to: tailRight)
         tailPath.closeSubpath()
 
+        let borderScale = CGFloat(sizePreset.stickerBorderWidth / 2.90)
+
         ctx.saveGState()
         ctx.setAlpha(alpha)
         ctx.setLineJoin(.round)
@@ -1838,7 +1896,7 @@ final class CatRendererView: NSView {
 
         // Outer warm-white (#F6F6F3) sticker border
         ctx.setStrokeColor(cgPalette.stickerBorder)
-        ctx.setLineWidth(CGFloat(5.2 * scale))
+        ctx.setLineWidth(4.0 * borderScale)
         ctx.addPath(bubblePath)
         ctx.strokePath()
         ctx.addPath(tailPath)
@@ -1846,7 +1904,7 @@ final class CatRendererView: NSView {
 
         // Crisp comic ink border
         ctx.setStrokeColor(cgPalette.bubbleInk)
-        ctx.setLineWidth(max(1.2, CGFloat(2.4 * scale)))
+        ctx.setLineWidth(max(1.2, 2.1 * borderScale))
         ctx.addPath(bubblePath)
         ctx.strokePath()
         ctx.addPath(tailPath)
@@ -1860,7 +1918,7 @@ final class CatRendererView: NSView {
         ctx.fillPath()
 
         // Crisp bold "MEOW!" typography centered in bubble
-        let fontSize = CGFloat(11.5 * scale) * popScale
+        let fontSize = 11.0 * uiScale * popScale
         let scaledFont = CTFontCreateCopyWithAttributes(meowFont, fontSize, nil, nil)
         let attrs: [NSAttributedString.Key: Any] = [
             .font: scaledFont,

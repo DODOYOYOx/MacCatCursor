@@ -51,25 +51,25 @@ public enum CatPaletteID: String, CaseIterable, Identifiable, Sendable, Equatabl
         switch self {
         case .obsidian:
             return CatColorPalette(
-                baseCoat: CatRGBA(r: 0.110, g: 0.118, b: 0.149),         // #1C1E26 matte obsidian
-                bellyHighlight: CatRGBA(r: 0.165, g: 0.176, b: 0.220),   // #2A2D38 sleek velvet chest
-                rimHighlight: CatRGBA(r: 0.34, g: 0.36, b: 0.42, a: 0.72),
-                underShade: CatRGBA(r: 0.063, g: 0.067, b: 0.090, a: 0.40),
-                depthShade: CatRGBA(r: 0.071, g: 0.078, b: 0.106),       // #12141B clean deep obsidian
-                primaryPatch: CatRGBA(r: 0.145, g: 0.157, b: 0.196),     // #252832 velvety charcoal accent
-                secondaryPatch: CatRGBA(r: 0.090, g: 0.098, b: 0.125),   // #171920
-                stripeAccent: CatRGBA(r: 0.200, g: 0.216, b: 0.267, a: 0.85),
-                innerEar: CatRGBA(r: 0.78, g: 0.52, b: 0.58, a: 0.94),
+                baseCoat: CatRGBA(r: 9.0 / 255.0, g: 9.0 / 255.0, b: 11.0 / 255.0),       // #09090B pure matte carbon black
+                bellyHighlight: CatRGBA(r: 15.0 / 255.0, g: 15.0 / 255.0, b: 18.0 / 255.0), // #0F0F12 ultra-subtle charcoal accent
+                rimHighlight: CatRGBA(r: 0.24, g: 0.24, b: 0.26, a: 0.72),
+                underShade: CatRGBA(r: 4.0 / 255.0, g: 4.0 / 255.0, b: 5.0 / 255.0, a: 0.45),
+                depthShade: CatRGBA(r: 4.0 / 255.0, g: 4.0 / 255.0, b: 5.0 / 255.0),       // #040405 neutral far-side shadow
+                primaryPatch: CatRGBA(r: 15.0 / 255.0, g: 15.0 / 255.0, b: 18.0 / 255.0), // #0F0F12 pure neutral charcoal velvet
+                secondaryPatch: CatRGBA(r: 7.0 / 255.0, g: 7.0 / 255.0, b: 9.0 / 255.0),   // #070709
+                stripeAccent: CatRGBA(r: 20.0 / 255.0, g: 20.0 / 255.0, b: 23.0 / 255.0, a: 0.85),
+                innerEar: CatRGBA(r: 0.76, g: 0.50, b: 0.56, a: 0.94),
                 nose: CatRGBA(r: 0.88, g: 0.52, b: 0.58),
-                cheekBlush: CatRGBA(r: 0.88, g: 0.49, b: 0.56, a: 0.34),
-                outline: CatRGBA(r: 0.05, g: 0.055, b: 0.075),
-                facialStroke: CatRGBA(r: 0.86, g: 0.89, b: 0.94),        // Crisp silver-champagne expression lines
-                whisker: CatRGBA(r: 0.72, g: 0.76, b: 0.84, a: 0.74),
+                cheekBlush: CatRGBA(r: 0.88, g: 0.49, b: 0.56, a: 0.32),
+                outline: CatRGBA(r: 4.0 / 255.0, g: 4.0 / 255.0, b: 5.0 / 255.0),
+                facialStroke: CatRGBA(r: 0.92, g: 0.92, b: 0.90),                          // Crisp warm-silver expression lines
+                whisker: CatRGBA(r: 0.64, g: 0.64, b: 0.66, a: 0.74),                      // Neutral graphite whiskers
                 stickerBorder: Self.warmStickerWhite,
-                outerRimTint: CatRGBA(r: 0.11, g: 0.12, b: 0.15, a: 0.18),
-                occlusionArc: CatRGBA(r: 65.0 / 255.0, g: 65.0 / 255.0, b: 65.0 / 255.0, a: 0.96), // #414141 refined gray rim line
-                rimArcHighlight: CatRGBA(r: 0.32, g: 0.34, b: 0.40, a: 0.85),
-                eyeIris: CatRGBA(r: 0.97, g: 0.72, b: 0.16, a: 1.0),     // Clean luminous amber-gold orb/ring
+                outerRimTint: CatRGBA(r: 0.04, g: 0.04, b: 0.05, a: 0.14),
+                occlusionArc: CatRGBA(r: 63.0 / 255.0, g: 63.0 / 255.0, b: 68.0 / 255.0, a: 0.96), // #3F3F44 restrained neutral gray rim line
+                rimArcHighlight: CatRGBA(r: 0.25, g: 0.25, b: 0.27, a: 0.85),
+                eyeIris: CatRGBA(r: 234.0 / 255.0, g: 183.0 / 255.0, b: 60.0 / 255.0, a: 1.0),     // #EAB73C high-saturation warm amber gold
                 eyeStyle: .cleanAmberOrb
             )
 
@@ -238,11 +238,24 @@ public enum CatSizePreset: String, CaseIterable, Identifiable, Sendable, Equatab
     public var scaleFactor: Double {
         switch self {
         case .small:
-            return 0.82
+            return 1.20
         case .medium:
-            return 1.00
+            return 1.55
         case .large:
-            return 1.24
+            return 1.85
+        }
+    }
+
+    /// Refined warm-white (`#F6F6F3`) die-cut sticker border thickness in points,
+    /// gently modulated rather than linearly bloated with `scaleFactor`.
+    public var stickerBorderWidth: Double {
+        switch self {
+        case .small:
+            return 2.50
+        case .medium:
+            return 2.90
+        case .large:
+            return 3.30
         }
     }
 }
