@@ -3,6 +3,8 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 CONFIG="${1:-release}"
+BUNDLE_ID="com.maccatcursor.app"
+IDENTITY="${IDENTITY:-}"
 
 if [[ "$CONFIG" != "debug" && "$CONFIG" != "release" ]]; then
   echo "Usage: $0 [release|debug]" >&2
@@ -28,6 +30,12 @@ if [[ ! -f "$INFO_PLIST_PATH" ]]; then
   exit 1
 fi
 
+PLIST_BUNDLE_ID="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleIdentifier' "$INFO_PLIST_PATH")"
+if [[ "$PLIST_BUNDLE_ID" != "$BUNDLE_ID" ]]; then
+  echo "Error: Expected CFBundleIdentifier '$BUNDLE_ID' in Info.plist, got '$PLIST_BUNDLE_ID'" >&2
+  exit 1
+fi
+
 APP_BUNDLE="$ROOT_DIR/dist/MacCatCursor.app"
 CONTENTS_DIR="$APP_BUNDLE/Contents"
 MACOS_DIR="$CONTENTS_DIR/MacOS"
@@ -41,8 +49,25 @@ chmod +x "$MACOS_DIR/MacCatCursor"
 cp "$INFO_PLIST_PATH" "$CONTENTS_DIR/Info.plist"
 printf "APPL????" > "$CONTENTS_DIR/PkgInfo"
 
-if command -v codesign >/dev/null 2>&1; then
-  codesign --force --deep --sign - "$APP_BUNDLE" >/dev/null 2>&1 || true
+if ! command -v codesign >/dev/null 2>&1; then
+  echo "Error: codesign tool not found." >&2
+  exit 1
 fi
 
-echo "Bundled successfully: $APP_BUNDLE"
+if [[ -n "$IDENTITY" ]]; then
+  echo "Signing $APP_BUNDLE with fixed identity: $IDENTITY (Bundle ID: $BUNDLE_ID)..."
+  codesign --force --deep --sign "$IDENTITY" "$APP_BUNDLE"
+else
+  echo "Note: IDENTITY is not set; using ad-hoc signature (-)."
+  echo "      ad-hoc signatures change CDHash on every rebuild, which resets macOS TCC Input Monitoring permission."
+  echo "      To keep TCC permissions across rebuilds:"
+  echo "        1. Open Keychain Access (钥匙串访问) -> 证书助理 -> 创建证书…"
+  echo "        2. Name: MacCatCursor Dev | Identity Type: Self-Signed Root | Certificate Type: Code Signing"
+  echo "        3. Re-run: IDENTITY=\"MacCatCursor Dev\" ./scripts/bundle-app.sh"
+  codesign --force --deep --sign - "$APP_BUNDLE"
+fi
+
+echo "Verifying code signature..."
+codesign --verify --deep --strict "$APP_BUNDLE"
+
+echo "Bundled & verified successfully: $APP_BUNDLE ($BUNDLE_ID)"
