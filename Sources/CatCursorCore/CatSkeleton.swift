@@ -140,6 +140,15 @@ public struct CatSkeletonPose: Sendable, Equatable {
     public var leftCheek: Vec3
     public var rightCheek: Vec3
 
+    // High-density interpolated spine stations (rump -> lowerBack -> midBack -> chest -> neck)
+    public var spinePoints: [Vec3]
+    public var spineRadii: [Double]
+
+    // Body orthonormal frame
+    public var bodyForward: Vec3
+    public var bodyLeft: Vec3
+    public var bodyUp: Vec3
+
     // Head orthonormal frame
     public var headForward: Vec3
     public var headLeft: Vec3
@@ -191,6 +200,11 @@ public struct CatSkeletonPose: Sendable, Equatable {
         muzzle: Vec3,
         leftCheek: Vec3,
         rightCheek: Vec3,
+        spinePoints: [Vec3] = [],
+        spineRadii: [Double] = [],
+        bodyForward: Vec3 = .unitX,
+        bodyLeft: Vec3 = .unitY,
+        bodyUp: Vec3 = .unitZ,
         headForward: Vec3,
         headLeft: Vec3,
         headUp: Vec3,
@@ -228,6 +242,11 @@ public struct CatSkeletonPose: Sendable, Equatable {
         self.muzzle = muzzle
         self.leftCheek = leftCheek
         self.rightCheek = rightCheek
+        self.spinePoints = spinePoints
+        self.spineRadii = spineRadii
+        self.bodyForward = bodyForward
+        self.bodyLeft = bodyLeft
+        self.bodyUp = bodyUp
         self.headForward = headForward
         self.headLeft = headLeft
         self.headUp = headUp
@@ -269,8 +288,8 @@ public struct TailSimulation: Sendable, Equatable {
         let segLen = max(1.0, segmentLength)
         let computedRadii: [Double] = (0..<count).map { index in
             let t = Double(index) / Double(max(1, count - 1))
-            // Plump fluffy tail slightly thicker near mid-tip
-            return 3.0 - t * 0.55 + sin(t * .pi) * 0.45
+            // Plump root tapering smoothly to a soft rounded tip
+            return 3.6 - 1.55 * pow(t, 0.88) + sin(t * .pi) * 0.22
         }
         self.nodeCount = count
         self.segmentLength = segLen
@@ -645,26 +664,26 @@ public enum CatSkeletonBuilder {
         let headRoll = params.headRoll + effectiveBodyRoll * 0.65 + (params.behavior == .dizzy ? sin(params.actionProgress * .pi * 6.0) * 0.25 : 0.0)
         let headBasis = makeBasis(yaw: params.headYaw, pitch: headPitch, roll: headRoll)
 
-        let headRadius = 9.8
-        let cheekRadius = 6.5
-        let muzzleRadius = 4.2
+        let headRadius = 10.1
+        let cheekRadius = 6.7
+        let muzzleRadius = 4.3
 
-        let leftCheek = headCenter + headBasis.forward * 1.6 + headBasis.left * 3.8 - headBasis.up * 2.1
-        let rightCheek = headCenter + headBasis.forward * 1.6 - headBasis.left * 3.8 - headBasis.up * 2.1
-        let muzzle = headCenter + headBasis.forward * 6.4 - headBasis.up * 2.5
+        let leftCheek = headCenter + headBasis.forward * 1.4 + headBasis.left * 3.8 - headBasis.up * 2.1
+        let rightCheek = headCenter + headBasis.forward * 1.4 - headBasis.left * 3.8 - headBasis.up * 2.1
+        let muzzle = headCenter + headBasis.forward * 6.3 - headBasis.up * 2.5
 
-        // 3D Ears attached symmetrically on cranium
+        // 3D Ears with realistic front-to-back base depth so side profiles stay plump instead of needle-thin
         let earNormalBase = (headBasis.forward * 0.86 + headBasis.up * 0.36).normalized()
         let leftEar = CatEarPose(
-            baseOuter: headCenter + headBasis.forward * 0.4 + headBasis.left * 8.6 + headBasis.up * 4.4,
-            baseInner: headCenter + headBasis.forward * 1.2 + headBasis.left * 2.8 + headBasis.up * 8.2,
-            tip: headCenter + headBasis.forward * 0.8 + headBasis.left * 7.8 + headBasis.up * 15.2,
+            baseOuter: headCenter - headBasis.forward * 2.1 + headBasis.left * 8.2 + headBasis.up * 3.8,
+            baseInner: headCenter + headBasis.forward * 2.1 + headBasis.left * 2.8 + headBasis.up * 7.8,
+            tip: headCenter + headBasis.forward * 0.4 + headBasis.left * 7.4 + headBasis.up * 15.0,
             frontNormal: (earNormalBase + headBasis.left * 0.22).normalized()
         )
         let rightEar = CatEarPose(
-            baseOuter: headCenter + headBasis.forward * 0.4 - headBasis.left * 8.6 + headBasis.up * 4.4,
-            baseInner: headCenter + headBasis.forward * 1.2 - headBasis.left * 2.8 + headBasis.up * 8.2,
-            tip: headCenter + headBasis.forward * 0.8 - headBasis.left * 7.8 + headBasis.up * 15.2,
+            baseOuter: headCenter - headBasis.forward * 2.1 - headBasis.left * 8.2 + headBasis.up * 3.8,
+            baseInner: headCenter + headBasis.forward * 2.1 - headBasis.left * 2.8 + headBasis.up * 7.8,
+            tip: headCenter + headBasis.forward * 0.4 - headBasis.left * 7.4 + headBasis.up * 15.0,
             frontNormal: (earNormalBase - headBasis.left * 0.22).normalized()
         )
 
@@ -781,9 +800,26 @@ public enum CatSkeletonBuilder {
             _ = tailRoot
         }
 
+        let rumpRadius = 8.1 + sitT * 0.45 + lieT * 0.35
+        let torsoRadius = 8.05 + lieT * 0.30 - runFactor * 0.20
+        let chestRadius = 8.25 + sitT * 0.05 + lieT * 0.10
+        let neckRadius = 6.65 + sitT * 0.20 + lieT * 0.30
+
+        let (spinePoints, spineRadii) = buildDenseSpine(
+            rump: rump,
+            torso: torso,
+            chest: chest,
+            neck: neck,
+            rumpRadius: rumpRadius,
+            torsoRadius: torsoRadius,
+            chestRadius: chestRadius,
+            neckRadius: neckRadius,
+            sampleCount: 10
+        )
+
         let shadowZ = 0.0
-        let shadowRadiusX = 16.5 + lieT * 2.5 - rollHop * 0.45
-        let shadowRadiusY = 11.0 + lieT * 2.0 - rollHop * 0.35
+        let shadowRadiusX = 16.5 + lieT * 2.5 - sitT * 3.6 - rollHop * 0.45
+        let shadowRadiusY = 11.0 + lieT * 2.0 + sitT * 0.8 - rollHop * 0.35
 
         return CatSkeletonPose(
             behaviorState: params.behavior,
@@ -800,6 +836,11 @@ public enum CatSkeletonBuilder {
             muzzle: muzzle,
             leftCheek: leftCheek,
             rightCheek: rightCheek,
+            spinePoints: spinePoints,
+            spineRadii: spineRadii,
+            bodyForward: bodyBasis.forward,
+            bodyLeft: bodyBasis.left,
+            bodyUp: bodyBasis.up,
             headForward: headBasis.forward,
             headLeft: headBasis.left,
             headUp: headBasis.up,
@@ -813,9 +854,9 @@ public enum CatSkeletonBuilder {
             tailRadii: finalTailRadii,
             eyeOpenness: params.eyeOpenness,
             gazeOffset: params.gazeOffset,
-            rumpRadius: 8.1,
-            torsoRadius: 7.7,
-            chestRadius: 8.2,
+            rumpRadius: rumpRadius,
+            torsoRadius: torsoRadius,
+            chestRadius: chestRadius,
             headRadius: headRadius,
             cheekRadius: cheekRadius,
             muzzleRadius: muzzleRadius,
@@ -823,6 +864,75 @@ public enum CatSkeletonBuilder {
             shadowRadiusX: max(8.0, shadowRadiusX),
             shadowRadiusY: max(6.0, shadowRadiusY)
         )
+    }
+
+    /// Generates a smooth high-density Catmull-Rom 3D spine from `rump` through `torso` & `chest` to `neck`.
+    public static func buildDenseSpine(
+        rump: Vec3,
+        torso: Vec3,
+        chest: Vec3,
+        neck: Vec3,
+        rumpRadius: Double,
+        torsoRadius: Double,
+        chestRadius: Double,
+        neckRadius: Double,
+        sampleCount: Int = 10
+    ) -> (points: [Vec3], radii: [Double]) {
+        let count = max(6, sampleCount)
+        let anchors = [rump, torso, chest, neck]
+        let anchorRadii = [rumpRadius, torsoRadius, chestRadius, neckRadius]
+        let pBefore = rump + (rump - torso) * 0.45
+        let pAfter = neck + (neck - chest) * 0.45
+        let rBefore = rumpRadius
+        let rAfter = neckRadius
+
+        let extendedPts = [pBefore] + anchors + [pAfter]
+        let extendedRadii = [rBefore] + anchorRadii + [rAfter]
+
+        var points: [Vec3] = []
+        var radii: [Double] = []
+        points.reserveCapacity(count)
+        radii.reserveCapacity(count)
+
+        let segments = 3 // [rump->torso, torso->chest, chest->neck]
+        for i in 0..<count {
+            let tGlobal = Double(i) / Double(count - 1)
+            let scaled = tGlobal * Double(segments)
+            let seg = min(segments - 1, max(0, Int(floor(scaled))))
+            let u = AngleMath.clamp(scaled - Double(seg), min: 0.0, max: 1.0)
+
+            let p0 = extendedPts[seg]
+            let p1 = extendedPts[seg + 1]
+            let p2 = extendedPts[seg + 2]
+            let p3 = extendedPts[seg + 3]
+
+            let u2 = u * u
+            let u3 = u2 * u
+            let pt = 0.5 * (
+                (2.0 * p1) +
+                (-p0 + p2) * u +
+                (2.0 * p0 - 5.0 * p1 + 4.0 * p2 - p3) * u2 +
+                (-p0 + 3.0 * p1 - 3.0 * p2 + p3) * u3
+            )
+
+            let r0 = extendedRadii[seg]
+            let r1 = extendedRadii[seg + 1]
+            let r2 = extendedRadii[seg + 2]
+            let r3 = extendedRadii[seg + 3]
+            let rawR = 0.5 * (
+                (2.0 * r1) +
+                (-r0 + r2) * u +
+                (2.0 * r0 - 5.0 * r1 + 4.0 * r2 - r3) * u2 +
+                (-r0 + 3.0 * r1 - 3.0 * r2 + r3) * u3
+            )
+            let minAnchorR = min(r1, r2) * 0.92
+            let maxAnchorR = max(r1, r2) * 1.06
+            let clampedR = AngleMath.clamp(rawR.isFinite ? rawR : r1, min: max(1.0, minAnchorR), max: maxAnchorR)
+
+            points.append(pt.isFinite ? pt : p1)
+            radii.append(clampedR)
+        }
+        return (points, radii)
     }
 
     /// Computes the tail root attachment point in cat-centered 3D space.

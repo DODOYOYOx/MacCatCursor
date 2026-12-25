@@ -48,12 +48,12 @@
   - `Package.swift`：定义 `CatCursorCore`、`MacCatCursor`、`CatCursorCoreTests` 三个 target（均启用 Swift 6 语言模式）。
   - `Sources/CatCursorCore/Math3D.swift`：右手局部 3D 向量、`23°` 俯视正交投影、最短角差插值、2-Bone 解析 IK 及全边界安全数学函数。
   - `Sources/CatCursorCore/CatAppearance.swift`：3 套原创配色方案与 3 档尺寸预设定义。
-  - `Sources/CatCursorCore/CatSkeleton.swift`：3D 骨架与头/耳/面朝向构建、10 段物理尾巴约束链（惯性+防穿地）。
+  - `Sources/CatCursorCore/CatSkeleton.swift`：3D 骨架与头/耳/面朝向构建、高密度 Catmull-Rom 脊柱插值、10 段物理尾巴约束链（惯性+防穿地）。
   - `Sources/CatCursorCore/MotionState.swift`：双阈值迟滞步态、`1s → sit / 3s → lieDown → sleep` 静止演化、点击短队列、滚轮翻滚累计器、往返轻抚/狂晃识别、动作预览及三级动态节能状态机。
   - `Sources/MacCatCursor/App/`：`MacCatCursorApp.swift`（`MenuBarExtra` 含状态/权限引导/动作预览/配色尺寸切换）、`AppDelegate.swift`、`AppController.swift`（含 `UserDefaults` 持久化）。
   - `Sources/MacCatCursor/Input/GlobalEventMonitor.swift`：只读 `CGEventTap`（`.listenOnly`），启动先用 `CGPreflightListenEventAccess()` 检测，未授权限时不弹窗并优雅降级至「基础跟随模式」。
   - `Sources/MacCatCursor/Overlay/`：`OverlayPanel.swift`（固定 `320×320pt` 无边框非激活置顶点击穿透 `NSPanel`）、`OverlayPanelManager.swift`（浮层平移与亚像素偏移拆分、多屏负坐标兼容、屏幕参数变更监听、三级 `CADisplayLink` / 睡眠 `Timer` 调度）。
-  - `Sources/MacCatCursor/Rendering/CatRendererView.swift`：`NSView` 透明视图，托管 macOS 14+ `CADisplayLink` 弱引用代理、预分配渲染缓冲及四层 CoreGraphics 3D 立体贴纸绘制。
+  - `Sources/MacCatCursor/Rendering/CatRendererView.swift`：`NSView` 透明视图，托管 macOS 14+ `CADisplayLink` 弱引用代理、预分配渲染缓冲及五层无内缝融合 CoreGraphics 3D 立体贴纸绘制。
   - `Tests/CatCursorCoreTests/MotionStateTests.swift`：`CatCursorCore` 单元测试套件。
   - `Resources/Info.plist` & `scripts/bundle-app.sh`：`.app` 打包配置（`LSUIElement = true`、`com.maccatcursor.app`）与支持固定签名 `IDENTITY` 及 `codesign --verify` 的构建脚本。
 - **明确禁区**：

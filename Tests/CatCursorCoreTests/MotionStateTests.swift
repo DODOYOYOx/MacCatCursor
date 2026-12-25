@@ -455,5 +455,68 @@ struct MotionStateTests {
         )
         #expect(nanPose.position.x.isFinite && nanPose.position.y.isFinite)
         #expect(nanPose.skeleton.head.isFinite)
+        #expect(nanPose.skeleton.spinePoints.count == 10)
+        #expect(nanPose.skeleton.spinePoints.allSatisfy { $0.isFinite })
+    }
+
+    @Test("High-density spine interpolation and tapered tail remain smooth and finite across all action previews")
+    func denseSpineAndTaperedTailAcrossPreviews() {
+        var state = MotionState(
+            initialMouseLocation: CGPoint(x: 500, y: 500),
+            blinkIntervalGenerator: { _ in 10.0 }
+        )
+
+        for preview in ActionPreviewKind.allCases {
+            state.setPreviewAction(preview)
+            for _ in 0..<15 {
+                let pose = state.stepActive(mouseLocation: CGPoint(x: 500, y: 500), deltaTime: 1.0 / 60.0)
+                let sk = pose.skeleton
+                #expect(sk.spinePoints.count == 10)
+                #expect(sk.spineRadii.count == 10)
+                #expect(sk.tailPoints.count == 10)
+                #expect(sk.tailRadii.count == 10)
+                #expect(sk.bodyForward.isFinite && sk.bodyLeft.isFinite && sk.bodyUp.isFinite)
+
+                // Endpoints align with rump and neck, and radii stay plump and finite
+                #expect((sk.spinePoints.first! - sk.rump).length < 0.01)
+                #expect((sk.spinePoints.last! - sk.neck).length < 0.01)
+                for i in 0..<sk.spinePoints.count {
+                    #expect(sk.spinePoints[i].isFinite)
+                    #expect(sk.spineRadii[i].isFinite && sk.spineRadii[i] >= 5.5 && sk.spineRadii[i] <= 10.0)
+                }
+
+                // Tail tapers smoothly from plump root to rounded tip
+                #expect(sk.tailRadii.first! > sk.tailRadii.last!)
+                #expect(sk.tailRadii.allSatisfy { $0.isFinite && $0 >= 1.8 })
+            }
+        }
+
+        // Degenerate spine fallback check
+        let degenerate = CatSkeletonBuilder.buildDenseSpine(
+            rump: Vec3(x: Double.nan, y: 0, z: 0),
+            torso: .zero,
+            chest: .zero,
+            neck: .zero,
+            rumpRadius: 8.0,
+            torsoRadius: 8.0,
+            chestRadius: 8.0,
+            neckRadius: 6.5,
+            sampleCount: 10
+        )
+        #expect(degenerate.points.count == 10)
+        #expect(degenerate.points.allSatisfy { $0.isFinite })
+        #expect(degenerate.radii.allSatisfy { $0.isFinite && $0 > 1.0 })
+    }
+
+    @Test("All three palettes maintain visual contrast from white sticker border and misty blue uses amber iris")
+    func appearancePalettesMaintainContrast() {
+        for palette in CatPaletteID.allCases {
+            let colors = palette.colors
+            let maxChannel = max(colors.baseCoat.r, max(colors.baseCoat.g, colors.baseCoat.b))
+            // Base coat must stay distinctly warmer/darker than pure #FFFFFF die-cut backing
+            #expect(maxChannel <= 0.975)
+            #expect(colors.outerRimTint.a > 0 && colors.outerRimTint.a <= 0.35)
+        }
+        #expect(CatPaletteID.smokyBlue.colors.eyeIris != nil)
     }
 }
