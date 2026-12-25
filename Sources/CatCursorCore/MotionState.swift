@@ -23,39 +23,47 @@ public enum RefreshTier: String, Sendable, Equatable {
     case sleeping
 }
 
-/// Menu-bar selectable action previews covering the complete 12-category action matrix.
+/// Menu-bar selectable action previews covering the complete 16 standard action clips + dragPounce.
 public enum ActionPreviewKind: String, CaseIterable, Identifiable, Sendable, Equatable {
+    case idle
     case walk
     case run
     case sit
     case waitThinking
+    case lieDown
     case sleep
+    case wakeUp
     case pawLeft
     case pawRight
     case pawBoth
+    case dizzy
+    case purr
+    case stretch
+    case meow
     case roll
     case dragPounce
-    case purr
-    case dizzy
-    case meow
 
     public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
+        case .idle: return "待机呼吸"
         case .walk: return "漫步转圈"
         case .run: return "奔跑追逐"
         case .sit: return "坐下"
         case .waitThinking: return "等待思考"
+        case .lieDown: return "卧倒过渡"
         case .sleep: return "蜷缩休息"
+        case .wakeUp: return "睡醒起身"
         case .pawLeft: return "左爪高拍"
         case .pawRight: return "右爪高拍"
         case .pawBoth: return "双爪高举"
+        case .dizzy: return "晕眩旋转倒地"
+        case .purr: return "呼噜转圈"
+        case .stretch: return "伸懒腰"
+        case .meow: return "喵叫气泡"
         case .roll: return "翻滚毛球"
         case .dragPounce: return "拖拽扑伸"
-        case .purr: return "轻抚呼噜"
-        case .dizzy: return "四脚朝天晕倒"
-        case .meow: return "喵叫气泡"
         }
     }
 }
@@ -86,6 +94,9 @@ public struct MotionConfiguration: Sendable, Equatable {
     public var followRate: Double
     public var yawFollowRate: Double
     public var headYawFollowRate: Double
+    public var neckYawFollowRate: Double
+    public var chestYawFollowRate: Double
+    public var pelvisYawFollowRate: Double
     public var maxDeltaTime: Double
     public var positionConvergenceEpsilon: Double
     public var movementDetectionEpsilon: Double
@@ -117,6 +128,8 @@ public struct MotionConfiguration: Sendable, Equatable {
     public var meowActionDuration: TimeInterval
     public var purrActionDuration: TimeInterval
     public var dizzyActionDuration: TimeInterval
+    public var wakeUpActionDuration: TimeInterval
+    public var stretchActionDuration: TimeInterval
     public var dragPounceThreshold: Double
     public var dragPounceTimeout: TimeInterval
 
@@ -138,7 +151,10 @@ public struct MotionConfiguration: Sendable, Equatable {
         followOffset: CGPoint = CGPoint(x: 42, y: -18),
         followRate: Double = 14.0,
         yawFollowRate: Double = 11.0,
-        headYawFollowRate: Double = 16.0,
+        headYawFollowRate: Double = 22.0,
+        neckYawFollowRate: Double = 25.0,
+        chestYawFollowRate: Double = 18.0,
+        pelvisYawFollowRate: Double = 20.0,
         maxDeltaTime: Double = 0.1,
         positionConvergenceEpsilon: Double = 0.35,
         movementDetectionEpsilon: Double = 0.35,
@@ -150,7 +166,7 @@ public struct MotionConfiguration: Sendable, Equatable {
         sitDelay: TimeInterval = 1.0,
         waitThinkingDelay: TimeInterval = 1.8,
         lieDownDelay: TimeInterval = 3.0,
-        lieDownTransitionDuration: TimeInterval = 0.55,
+        lieDownTransitionDuration: TimeInterval = 0.75,
         blinkIntervalRange: ClosedRange<TimeInterval> = 2.8...5.2,
         blinkCloseDuration: TimeInterval = 0.065,
         blinkHoldDuration: TimeInterval = 0.030,
@@ -162,6 +178,8 @@ public struct MotionConfiguration: Sendable, Equatable {
         meowActionDuration: TimeInterval = 1.10,
         purrActionDuration: TimeInterval = 2.60,
         dizzyActionDuration: TimeInterval = 3.60,
+        wakeUpActionDuration: TimeInterval = 0.65,
+        stretchActionDuration: TimeInterval = 1.80,
         dragPounceThreshold: Double = 10.0,
         dragPounceTimeout: TimeInterval = 0.35,
         scrollRollThreshold: Double = 42.0,
@@ -180,6 +198,9 @@ public struct MotionConfiguration: Sendable, Equatable {
         self.followRate = followRate
         self.yawFollowRate = yawFollowRate
         self.headYawFollowRate = headYawFollowRate
+        self.neckYawFollowRate = neckYawFollowRate
+        self.chestYawFollowRate = chestYawFollowRate
+        self.pelvisYawFollowRate = pelvisYawFollowRate
         self.maxDeltaTime = maxDeltaTime
         self.positionConvergenceEpsilon = positionConvergenceEpsilon
         self.movementDetectionEpsilon = movementDetectionEpsilon
@@ -203,6 +224,8 @@ public struct MotionConfiguration: Sendable, Equatable {
         self.meowActionDuration = meowActionDuration
         self.purrActionDuration = purrActionDuration
         self.dizzyActionDuration = dizzyActionDuration
+        self.wakeUpActionDuration = wakeUpActionDuration
+        self.stretchActionDuration = stretchActionDuration
         self.dragPounceThreshold = dragPounceThreshold
         self.dragPounceTimeout = dragPounceTimeout
         self.scrollRollThreshold = scrollRollThreshold
@@ -241,6 +264,8 @@ public struct MotionState: Sendable {
         case pawBoth
         case roll(direction: Double)
         case meow
+        case wakeUp
+        case stretch
 
         var behavior: CatBehaviorState {
             switch self {
@@ -249,6 +274,8 @@ public struct MotionState: Sendable {
             case .pawBoth: return .pawBoth
             case .roll: return .roll
             case .meow: return .meow
+            case .wakeUp: return .wakeUp
+            case .stretch: return .stretch
             }
         }
     }
@@ -259,6 +286,8 @@ public struct MotionState: Sendable {
         var duration: TimeInterval
         var rollDirection: Double
         var sparkEmitted: Bool
+        var baseYaw: Double = 0.0
+        var fallImpulseInjected: Bool = false
     }
 
     private struct ReversalSample: Sendable {
@@ -286,8 +315,18 @@ public struct MotionState: Sendable {
     public var isActionPlaying: Bool { activeAction != nil }
 
     private var position: CGPoint
-    private var bodyYaw: Double
+    private var pelvisYaw: Double
+    private var chestYaw: Double
+    private var neckYaw: Double
     private var headYaw: Double
+    private var bodyYaw: Double {
+        get { pelvisYaw }
+        set {
+            pelvisYaw = newValue
+            chestYaw = newValue
+            neckYaw = newValue
+        }
+    }
     private var headPitch: Double = 0
     private var headRoll: Double = 0
     private var bodyRoll: Double = 0
@@ -300,6 +339,25 @@ public struct MotionState: Sendable {
     private var eyeOpenness: Double = 1.0
     private var gazeOffset: CGPoint = .zero
     private var locomotionMode: CatBehaviorState = .idle
+
+    // Phase 6 secondary motion springs & inertial trackers
+    private var squashStretch: Double = 1.0
+    private var squashVelocity: Double = 0.0
+    private var bodyPitchOffset: Double = 0.0
+    private var pitchSpringVelocity: Double = 0.0
+    private var leftEarFlutter: Double = 0.0
+    private var leftEarVelocity: Double = 0.0
+    private var rightEarFlutter: Double = 0.0
+    private var rightEarVelocity: Double = 0.0
+    private var tailRippleEnergy: Double = 0.0
+    private var tailRipplePhase: Double = 0.0
+    private var pelvisYawVelocity: Double = 0.0
+    private var headYawVelocity: Double = 0.0
+    private var previousBehaviorState: CatBehaviorState = .idle
+    private var previousSmoothedSpeed: Double = 0.0
+    private var sleepTimeAccumulated: TimeInterval = 0.0
+    private var pendingWakeStretch: Bool = false
+    private var earIdleTwitchCooldown: TimeInterval = 2.4
 
     private var tailSimulation: TailSimulation
     private var actionQueue: [QueuedAction] = []
@@ -348,22 +406,26 @@ public struct MotionState: Sendable {
 
         let initialPos = Self.targetPosition(for: initialMouseLocation, offset: configuration.followOffset)
         self.position = initialPos
-        self.bodyYaw = -.pi * 0.42 // Friendly 3/4 front-right facing at launch
-        self.headYaw = Self.angleToward(from: initialPos, to: initialMouseLocation, fallback: self.bodyYaw)
+        let launchYaw = -.pi * 0.42 // Friendly 3/4 front-right facing at launch
+        self.pelvisYaw = launchYaw
+        self.chestYaw = launchYaw
+        self.neckYaw = launchYaw
+        self.headYaw = Self.angleToward(from: initialPos, to: initialMouseLocation, fallback: launchYaw)
         self.behaviorState = .idle
+        self.previousBehaviorState = .idle
         self.refreshTier = .active
         self.stationaryDuration = 0
         self.timeUntilNextBlink = blinkIntervalGenerator(configuration.blinkIntervalRange)
         self.tailSimulation = TailSimulation()
 
         let tailRoot = CatSkeletonBuilder.tailRootPoint(
-            bodyYaw: self.bodyYaw,
+            bodyYaw: launchYaw,
             sitBlend: 0,
             lieBlend: 0,
             elevationLift: 0,
             breathPhase: 0
         )
-        let basis = CatSkeletonBuilder.makeBasis(yaw: self.bodyYaw, pitch: 0, roll: 0)
+        let basis = CatSkeletonBuilder.makeBasis(yaw: launchYaw, pitch: 0, roll: 0)
         self.tailSimulation.reset(
             root: tailRoot,
             bodyForward: basis.forward,
@@ -377,7 +439,10 @@ public struct MotionState: Sendable {
             params: .init(
                 behavior: .idle,
                 expression: .normal,
-                bodyYaw: self.bodyYaw,
+                bodyYaw: launchYaw,
+                pelvisYaw: launchYaw,
+                chestYaw: launchYaw,
+                neckYaw: launchYaw,
                 headYaw: self.headYaw,
                 headPitch: 0,
                 headRoll: 0,
@@ -431,7 +496,24 @@ public struct MotionState: Sendable {
         isDragPounceActive = false
         dragIdleElapsed = 0
         dragEventThisStep = false
-        headYaw = Self.angleToward(from: position, to: safeMouse, fallback: bodyYaw)
+        chestYaw = pelvisYaw
+        neckYaw = pelvisYaw
+        headYaw = Self.angleToward(from: position, to: safeMouse, fallback: pelvisYaw)
+        squashStretch = 1.0
+        squashVelocity = 0.0
+        bodyPitchOffset = 0.0
+        pitchSpringVelocity = 0.0
+        leftEarFlutter = 0.0
+        leftEarVelocity = 0.0
+        rightEarFlutter = 0.0
+        rightEarVelocity = 0.0
+        tailRippleEnergy = 0.0
+        pelvisYawVelocity = 0.0
+        headYawVelocity = 0.0
+        previousBehaviorState = .idle
+        previousSmoothedSpeed = 0.0
+        sleepTimeAccumulated = 0.0
+        pendingWakeStretch = false
         refreshTier = .active
 
         let tailRoot = CatSkeletonBuilder.tailRootPoint(
@@ -490,13 +572,18 @@ public struct MotionState: Sendable {
                 startAction(.roll(direction: 1.0))
             case .meow:
                 startAction(.meow)
+            case .wakeUp:
+                startAction(.wakeUp)
+            case .stretch:
+                startAction(.stretch)
             case .purr:
                 activeAction = ActiveAction(
                     behavior: .purr,
                     elapsed: 0,
                     duration: configuration.purrActionDuration,
                     rollDirection: 1,
-                    sparkEmitted: false
+                    sparkEmitted: false,
+                    baseYaw: pelvisYaw
                 )
             case .dizzy:
                 activeAction = ActiveAction(
@@ -504,15 +591,19 @@ public struct MotionState: Sendable {
                     elapsed: 0,
                     duration: configuration.dizzyActionDuration,
                     rollDirection: 1,
-                    sparkEmitted: false
+                    sparkEmitted: false,
+                    baseYaw: pelvisYaw
                 )
             case .sit, .waitThinking:
                 sitBlend = 1.0
                 lieBlend = 0.0
+            case .lieDown:
+                sitBlend = 0.35
+                lieBlend = 0.0
             case .sleep:
                 sitBlend = 0.0
                 lieBlend = 1.0
-            case .walk, .run, .dragPounce:
+            case .idle, .walk, .run, .dragPounce:
                 sitBlend = 0.0
                 lieBlend = 0.0
             }
@@ -530,20 +621,25 @@ public struct MotionState: Sendable {
         }
 
         var woke = false
+        var wokeByHighPriorityAction = false
         for event in events {
             switch event {
             case .leftClick:
                 enqueueQueuedAction(.pawLeft)
                 woke = true
+                wokeByHighPriorityAction = true
             case .rightClick:
                 enqueueQueuedAction(.pawRight)
                 woke = true
+                wokeByHighPriorityAction = true
             case .otherClick:
                 enqueueQueuedAction(.pawBoth)
                 woke = true
+                wokeByHighPriorityAction = true
             case .meow:
                 enqueueQueuedAction(.meow)
                 woke = true
+                wokeByHighPriorityAction = true
             case let .scroll(deltaX, deltaY):
                 let primary = abs(deltaY) >= abs(deltaX) ? deltaY : deltaX
                 if primary.isFinite && abs(primary) > 0.01 {
@@ -554,6 +650,7 @@ public struct MotionState: Sendable {
                         scrollCooldown = 0.28
                         enqueueQueuedAction(.roll(direction: dir))
                         woke = true
+                        wokeByHighPriorityAction = true
                     }
                 }
             case let .mouseDragged(deltaX, deltaY):
@@ -575,8 +672,15 @@ public struct MotionState: Sendable {
             }
         }
 
+        if wokeByHighPriorityAction {
+            pendingWakeStretch = false
+            if activeAction?.behavior == .wakeUp {
+                activeAction = nil
+            }
+        }
+
         if woke {
-            wakeFromStationaryIfNeeded()
+            wakeFromStationaryIfNeeded(allowWakeUpTransition: !wokeByHighPriorityAction && !isDragPounceActive)
         }
     }
 
@@ -653,7 +757,8 @@ public struct MotionState: Sendable {
 
         // Wake immediately from sit/lieDown/sleep if cursor moves or action is pending
         if mouseMoved {
-            wakeFromStationaryIfNeeded()
+            pendingWakeStretch = false
+            wakeFromStationaryIfNeeded(allowWakeUpTransition: !isDragPounceActive && actionQueue.isEmpty && activeAction == nil)
         }
 
         // Follow cursor smoothly
@@ -670,6 +775,7 @@ public struct MotionState: Sendable {
         let remainingDistance = hypot(target.x - position.x, target.y - position.y)
         let instSpeed = dt > 0 ? hypot(stepX, stepY) / dt : 0.0
         let speedAlpha = dt > 0 ? (1.0 - exp(-14.0 * dt)) : 1.0
+        previousSmoothedSpeed = smoothedSpeed
         smoothedSpeed += (instSpeed - smoothedSpeed) * speedAlpha
         if instSpeed < 0.5 && remainingDistance <= configuration.positionConvergenceEpsilon {
             smoothedSpeed = 0
@@ -678,7 +784,10 @@ public struct MotionState: Sendable {
         // Hysteresis locomotion switching: idle <-> walk <-> run
         updateLocomotionMode(remainingDistance: remainingDistance)
 
-        // Update facing yaw (body & head)
+        // Advance active action or pop from click/roll queue
+        advanceActiveAction(deltaTime: dt, mouseLocation: safeMouse)
+
+        // Update cascading facing yaw (head -> neck -> chest -> pelvis)
         updateOrientation(
             mouseLocation: safeMouse,
             targetDelta: CGPoint(x: target.x - prevPosition.x, y: target.y - prevPosition.y),
@@ -686,23 +795,24 @@ public struct MotionState: Sendable {
             deltaTime: dt
         )
 
-        // Advance active action or pop from click/roll queue
-        advanceActiveAction(deltaTime: dt, mouseLocation: safeMouse)
-
         // Determine final behavior state & stationary progression
+        previousBehaviorState = behaviorState
         let isConverged = remainingDistance <= configuration.positionConvergenceEpsilon
         if let currentAction = activeAction {
             behaviorState = currentAction.behavior
             stationaryDuration = 0
             lieDownElapsed = 0
+            sleepTimeAccumulated = 0
         } else if isDragPounceActive {
             behaviorState = .dragPounce
             stationaryDuration = 0
             lieDownElapsed = 0
+            sleepTimeAccumulated = 0
         } else if mouseMoved || !isConverged || locomotionMode != .idle {
             behaviorState = locomotionMode
             stationaryDuration = 0
             lieDownElapsed = 0
+            sleepTimeAccumulated = 0
         } else {
             // Stationary & converged & no active action playing
             if !isBlinking {
@@ -712,6 +822,7 @@ public struct MotionState: Sendable {
                 lieDownElapsed += dt
                 if lieDownElapsed >= configuration.lieDownTransitionDuration {
                     behaviorState = .sleep
+                    sleepTimeAccumulated += dt
                 } else {
                     behaviorState = .lieDown
                 }
@@ -726,6 +837,9 @@ public struct MotionState: Sendable {
                 lieDownElapsed = 0
             }
         }
+
+        // Update secondary springs (squash/stretch, pitch overshoot, tail ripple, ear elastic micro-flutter)
+        advanceSecondarySprings(deltaTime: dt, previousState: previousBehaviorState)
 
         // Smooth posture blends
         updatePostureBlends(deltaTime: dt)
@@ -761,7 +875,6 @@ public struct MotionState: Sendable {
         let dt = max(deltaTime, 0)
         if !events.isEmpty {
             enqueueInputEvents(events)
-            wakeFromStationaryIfNeeded()
             refreshTier = .active
             return SleepPollResult(shouldWake: true, wakeReason: .inputEvent)
         }
@@ -773,13 +886,14 @@ public struct MotionState: Sendable {
         let mouseDelta = hypot(safeMouse.x - lastMouseLocation.x, safeMouse.y - lastMouseLocation.y)
         if mouseDelta > configuration.movementDetectionEpsilon {
             lastMouseLocation = safeMouse
-            wakeFromStationaryIfNeeded()
+            wakeFromStationaryIfNeeded(allowWakeUpTransition: true)
             refreshTier = .active
             return SleepPollResult(shouldWake: true, wakeReason: .mouseMoved)
         }
 
         // Gently advance sleeping breathing & sleep Z particles without leaving sleep
         elapsedTime += dt
+        sleepTimeAccumulated += dt
         breathPhase += dt * 1.9
         tailPhase += dt * 0.7
         emitPeriodicParticles(deltaTime: dt)
@@ -799,6 +913,18 @@ public struct MotionState: Sendable {
         let anchor = previewAnchorPosition ?? position
 
         switch preview {
+        case .idle:
+            position = anchor
+            behaviorState = .idle
+            smoothedSpeed = 0
+            let lookTarget = AngleMath.normalizeAngle(anchorYawForIdle() + sin(previewElapsed * 1.15) * 0.28)
+            stepCascadingYaws(
+                targetHeadYaw: lookTarget,
+                targetBodyYaw: pelvisYaw,
+                isLocomoting: false,
+                deltaTime: dt
+            )
+
         case .walk:
             let radius = 48.0
             let omega = 1.45
@@ -806,8 +932,12 @@ public struct MotionState: Sendable {
             let nextPos = CGPoint(x: anchor.x + cos(angle) * radius, y: anchor.y + sin(angle) * radius)
             let tangentYaw = AngleMath.normalizeAngle(angle + .pi * 0.5)
             position = nextPos
-            bodyYaw = AngleMath.lerpAngle(from: bodyYaw, to: tangentYaw, t: min(1.0, dt * 10.0))
-            headYaw = AngleMath.lerpAngle(from: headYaw, to: AngleMath.normalizeAngle(tangentYaw + 0.15), t: min(1.0, dt * 12.0))
+            stepCascadingYaws(
+                targetHeadYaw: AngleMath.normalizeAngle(tangentYaw + 0.15),
+                targetBodyYaw: tangentYaw,
+                isLocomoting: true,
+                deltaTime: dt
+            )
             behaviorState = .walk
             smoothedSpeed = 120.0
 
@@ -818,8 +948,12 @@ public struct MotionState: Sendable {
             let nextPos = CGPoint(x: anchor.x + cos(angle) * radius, y: anchor.y + sin(angle) * radius)
             let tangentYaw = AngleMath.normalizeAngle(angle + .pi * 0.5)
             position = nextPos
-            bodyYaw = AngleMath.lerpAngle(from: bodyYaw, to: tangentYaw, t: min(1.0, dt * 12.0))
-            headYaw = AngleMath.lerpAngle(from: headYaw, to: tangentYaw, t: min(1.0, dt * 14.0))
+            stepCascadingYaws(
+                targetHeadYaw: tangentYaw,
+                targetBodyYaw: tangentYaw,
+                isLocomoting: true,
+                deltaTime: dt
+            )
             behaviorState = .run
             smoothedSpeed = 480.0
 
@@ -831,6 +965,11 @@ public struct MotionState: Sendable {
         case .waitThinking:
             position = anchor
             behaviorState = .waitThinking
+            smoothedSpeed = 0
+
+        case .lieDown:
+            position = anchor
+            behaviorState = .lieDown
             smoothedSpeed = 0
 
         case .sleep:
@@ -847,8 +986,12 @@ public struct MotionState: Sendable {
             let dy = cos(angle) * radius * 0.55 * omega
             let moveYaw = atan2(dy, dx)
             position = nextPos
-            bodyYaw = AngleMath.lerpAngle(from: bodyYaw, to: moveYaw, t: min(1.0, dt * 10.0))
-            headYaw = AngleMath.lerpAngle(from: headYaw, to: moveYaw, t: min(1.0, dt * 12.0))
+            stepCascadingYaws(
+                targetHeadYaw: moveYaw,
+                targetBodyYaw: moveYaw,
+                isLocomoting: true,
+                deltaTime: dt
+            )
             behaviorState = .dragPounce
             smoothedSpeed = 140.0
 
@@ -862,7 +1005,8 @@ public struct MotionState: Sendable {
                     elapsed: 0,
                     duration: configuration.purrActionDuration,
                     rollDirection: 1,
-                    sparkEmitted: false
+                    sparkEmitted: false,
+                    baseYaw: pelvisYaw
                 )
             }
 
@@ -876,18 +1020,21 @@ public struct MotionState: Sendable {
                     elapsed: 0,
                     duration: configuration.dizzyActionDuration,
                     rollDirection: 1,
-                    sparkEmitted: false
+                    sparkEmitted: false,
+                    baseYaw: pelvisYaw
                 )
             }
 
-        case .pawLeft, .pawRight, .pawBoth, .roll, .meow:
+        case .wakeUp, .stretch, .pawLeft, .pawRight, .pawBoth, .roll, .meow:
             position = anchor
             smoothedSpeed = 0
             if activeAction == nil {
                 previewLoopCooldown -= dt
                 if previewLoopCooldown <= 0 {
-                    previewLoopCooldown = 0.55
+                    previewLoopCooldown = 0.50
                     switch preview {
+                    case .wakeUp: startAction(.wakeUp)
+                    case .stretch: startAction(.stretch)
                     case .pawLeft: startAction(.pawLeft)
                     case .pawRight: startAction(.pawRight)
                     case .pawBoth: startAction(.pawBoth)
@@ -896,22 +1043,45 @@ public struct MotionState: Sendable {
                     default: break
                     }
                 } else {
-                    behaviorState = .idle
+                    behaviorState = (preview == .wakeUp) ? .sleep : .idle
                 }
             }
         }
 
+        previousBehaviorState = behaviorState
         if let action = activeAction {
             behaviorState = action.behavior
         }
         advanceActiveAction(deltaTime: dt, mouseLocation: mouseLocation)
-        updatePostureBlends(deltaTime: dt)
+        advanceSecondarySprings(deltaTime: dt, previousState: previousBehaviorState)
+        if preview == .lieDown {
+            let cycleLen = configuration.lieDownTransitionDuration + 0.70
+            let cycleT = previewElapsed.truncatingRemainder(dividingBy: cycleLen)
+            if cycleT <= configuration.lieDownTransitionDuration {
+                let p = cycleT / max(0.05, configuration.lieDownTransitionDuration)
+                lieBlend = AngleMath.smoothstep(p)
+                sitBlend = 0.35 * (1.0 - lieBlend)
+            } else if cycleT <= configuration.lieDownTransitionDuration + 0.40 {
+                lieBlend = 1.0
+                sitBlend = 0.0
+            } else {
+                let resetP = (cycleT - configuration.lieDownTransitionDuration - 0.40) / 0.30
+                lieBlend = 1.0 - AngleMath.smoothstep(resetP)
+                sitBlend = 0.35 * AngleMath.smoothstep(resetP)
+            }
+        } else {
+            updatePostureBlends(deltaTime: dt)
+        }
         advanceCyclesAndParticles(
             deltaTime: dt,
             worldDelta: CGPoint(x: position.x - prevPosition.x, y: position.y - prevPosition.y),
             mouseLocation: mouseLocation
         )
         refreshTier = .active
+    }
+
+    private func anchorYawForIdle() -> Double {
+        pelvisYaw
     }
 
     private mutating func enterDragPounce() {
@@ -938,9 +1108,17 @@ public struct MotionState: Sendable {
         dragIdleElapsed = 0
     }
 
-    private mutating func wakeFromStationaryIfNeeded() {
+    private mutating func wakeFromStationaryIfNeeded(allowWakeUpTransition: Bool = false) {
+        let wasRestingLow = (behaviorState == .sleep) || (behaviorState == .lieDown && lieBlend > 0.35)
+        let hadLongNap = sleepTimeAccumulated >= 8.0
         stationaryDuration = 0
         lieDownElapsed = 0
+        sleepTimeAccumulated = 0
+        if allowWakeUpTransition && wasRestingLow && activeAction == nil && actionQueue.isEmpty {
+            pendingWakeStretch = hadLongNap
+            startAction(.wakeUp)
+            return
+        }
         if behaviorState == .sit || behaviorState == .waitThinking || behaviorState == .lieDown || behaviorState == .sleep {
             behaviorState = .idle
         }
@@ -970,6 +1148,12 @@ public struct MotionState: Sendable {
         case .meow:
             duration = configuration.meowActionDuration
             rollDir = 1.0
+        case .wakeUp:
+            duration = configuration.wakeUpActionDuration
+            rollDir = 1.0
+        case .stretch:
+            duration = configuration.stretchActionDuration
+            rollDir = 1.0
         }
 
         activeAction = ActiveAction(
@@ -977,10 +1161,22 @@ public struct MotionState: Sendable {
             elapsed: 0,
             duration: duration,
             rollDirection: rollDir,
-            sparkEmitted: false
+            sparkEmitted: false,
+            baseYaw: pelvisYaw
         )
-        sitBlend = 0
-        lieBlend = 0
+        behaviorState = queued.behavior
+        if queued == .wakeUp {
+            sitBlend = 0
+            lieBlend = 1.0
+        } else {
+            sitBlend = 0
+            lieBlend = 0
+        }
+        if queued == .pawBoth {
+            squashVelocity += 0.65
+        } else if queued == .pawLeft || queued == .pawRight {
+            squashVelocity -= 0.35
+        }
         stationaryDuration = 0
         lieDownElapsed = 0
         refreshTier = .active
@@ -1007,29 +1203,68 @@ public struct MotionState: Sendable {
             let eased = AngleMath.smoothstep(spinU)
             bodyRoll = eased * (.pi * 2.0) * action.rollDirection
         case .dizzy:
-            // Flip 180 deg belly-up and wobble helplessly
-            if previewAction == .dizzy {
-                bodyRoll = .pi + sin(previewElapsed * 7.5) * 0.09
+            // Two-stage Spin and Fall:
+            // Stage 1 (0..0.21, ~0.75s): fast in-place dizzy spin (>= 1.5 revolutions) with cascading spine lag
+            // Stage 2 (0.21..1.0, ~2.85s): landing squash cushion + 180-deg belly-up fall
+            if progress < 0.21 {
+                let spinU = progress / 0.21
+                let spinAngle = AngleMath.smoothstep(spinU) * (.pi * 3.6) // 1.8 full spins (>= 1.5)
+                let targetSpinYaw = AngleMath.normalizeAngle(action.baseYaw + spinAngle)
+                stepCascadingYaws(
+                    targetHeadYaw: targetSpinYaw,
+                    targetBodyYaw: targetSpinYaw,
+                    isLocomoting: true,
+                    deltaTime: dt,
+                    rateMultiplier: 1.9
+                )
+                bodyRoll = sin(spinU * .pi * 6.0) * 0.18
             } else {
-                let flipIn = AngleMath.smoothstep(min(1.0, progress / 0.12))
-                let flipOut = AngleMath.smoothstep(min(1.0, (1.0 - progress) / 0.12))
-                let bellyHold = min(flipIn, flipOut)
+                if !action.fallImpulseInjected {
+                    action.fallImpulseInjected = true
+                    squashVelocity -= 1.45
+                    pitchSpringVelocity += 0.95
+                }
+                let fallIn = AngleMath.smoothstep(min(1.0, (progress - 0.21) / 0.08))
+                let fallOut = previewAction == .dizzy
+                    ? 1.0
+                    : AngleMath.smoothstep(min(1.0, (1.0 - progress) / 0.12))
+                let bellyHold = min(fallIn, fallOut)
                 bodyRoll = bellyHold * .pi + sin(progress * .pi * 12.0) * 0.09 * bellyHold
             }
+        case .purr:
+            // Purr and turn: joyful smooth in-place turn with head -> neck -> chest -> pelvis cascade
+            let turnAngle = AngleMath.smoothstep(progress) * (.pi * 2.0)
+            let turnYaw = AngleMath.normalizeAngle(action.baseYaw + turnAngle)
+            stepCascadingYaws(
+                targetHeadYaw: turnYaw,
+                targetBodyYaw: turnYaw,
+                isLocomoting: true,
+                deltaTime: dt
+            )
+            bodyRoll = 0
         case .pawLeft, .pawRight, .pawBoth:
             bodyRoll = 0
             if !action.sparkEmitted && progress >= 0.42 {
                 action.sparkEmitted = true
                 emitPawSpark(behavior: action.behavior, mouseLocation: mouseLocation)
             }
+        case .wakeUp:
+            bodyRoll = 0
+            lieBlend = 1.0 - AngleMath.smoothstep(progress)
         default:
             bodyRoll = 0
         }
 
         if action.elapsed >= action.duration {
+            let finishedBehavior = action.behavior
             activeAction = nil
             if previewAction != .dizzy {
                 bodyRoll = 0
+            }
+            if finishedBehavior == .wakeUp && pendingWakeStretch && previewAction == nil {
+                pendingWakeStretch = false
+                startAction(.stretch)
+                return
             }
             // Immediately dequeue next click/roll/meow if queued so rapid inputs play smoothly back-to-back
             if !actionQueue.isEmpty {
@@ -1062,40 +1297,187 @@ public struct MotionState: Sendable {
         }
     }
 
+    private mutating func stepCascadingYaws(
+        targetHeadYaw: Double,
+        targetBodyYaw: Double,
+        isLocomoting: Bool,
+        deltaTime dt: Double,
+        rateMultiplier: Double = 1.0
+    ) {
+        let prevHead = headYaw
+        let prevPelvis = pelvisYaw
+
+        let headAlpha = dt > 0 ? (1.0 - exp(-configuration.headYawFollowRate * rateMultiplier * dt)) : 1.0
+        let neckAlpha = dt > 0 ? (1.0 - exp(-configuration.neckYawFollowRate * rateMultiplier * dt)) : 1.0
+        let chestAlpha = dt > 0 ? (1.0 - exp(-configuration.chestYawFollowRate * rateMultiplier * dt)) : 1.0
+        let pelvisAlpha = dt > 0 ? (1.0 - exp(-configuration.pelvisYawFollowRate * rateMultiplier * dt)) : 1.0
+
+        headYaw = AngleMath.lerpAngle(from: headYaw, to: targetHeadYaw, t: headAlpha)
+
+        if isLocomoting {
+            neckYaw = AngleMath.lerpAngle(from: neckYaw, to: headYaw, t: neckAlpha)
+            let chestTarget = AngleMath.lerpAngle(from: neckYaw, to: targetBodyYaw, t: 0.18)
+            chestYaw = AngleMath.lerpAngle(from: chestYaw, to: chestTarget, t: chestAlpha)
+            pelvisYaw = AngleMath.lerpAngle(from: pelvisYaw, to: chestYaw, t: pelvisAlpha)
+        } else {
+            let neckTarget = AngleMath.lerpAngle(from: chestYaw, to: headYaw, t: 0.55)
+            neckYaw = AngleMath.lerpAngle(from: neckYaw, to: neckTarget, t: neckAlpha)
+            chestYaw = AngleMath.lerpAngle(from: chestYaw, to: targetBodyYaw, t: chestAlpha)
+            pelvisYaw = AngleMath.lerpAngle(from: pelvisYaw, to: chestYaw, t: pelvisAlpha)
+        }
+
+        // Prevent unnatural spine kinks on instant 180-deg reversals
+        let chestDeltaFromPelvis = AngleMath.clamp(AngleMath.shortestAngleDelta(from: pelvisYaw, to: chestYaw), min: -0.62, max: 0.62)
+        chestYaw = AngleMath.normalizeAngle(pelvisYaw + chestDeltaFromPelvis)
+        let neckDeltaFromChest = AngleMath.clamp(AngleMath.shortestAngleDelta(from: chestYaw, to: neckYaw), min: -0.72, max: 0.72)
+        neckYaw = AngleMath.normalizeAngle(chestYaw + neckDeltaFromChest)
+
+        if dt > 1e-4 {
+            headYawVelocity = AngleMath.shortestAngleDelta(from: prevHead, to: headYaw) / dt
+            pelvisYawVelocity = AngleMath.shortestAngleDelta(from: prevPelvis, to: pelvisYaw) / dt
+        } else {
+            headYawVelocity = 0
+            pelvisYawVelocity = 0
+        }
+    }
+
     private mutating func updateOrientation(
         mouseLocation: CGPoint,
         targetDelta: CGPoint,
         remainingDistance: Double,
         deltaTime dt: Double
     ) {
+        if activeAction?.behavior == .purr || activeAction?.behavior == .dizzy {
+            return
+        }
+
         let moveDist = hypot(targetDelta.x, targetDelta.y)
-        let bodyAlpha = dt > 0 ? (1.0 - exp(-configuration.yawFollowRate * dt)) : 1.0
         let headAlpha = dt > 0 ? (1.0 - exp(-configuration.headYawFollowRate * dt)) : 1.0
 
         if moveDist > 1.2 && (locomotionMode == .walk || locomotionMode == .run) {
             let moveYaw = atan2(targetDelta.y, targetDelta.x)
-            // Head leads the turn faster than the body
-            headYaw = AngleMath.lerpAngle(from: headYaw, to: moveYaw, t: headAlpha)
-            bodyYaw = AngleMath.lerpAngle(from: bodyYaw, to: moveYaw, t: bodyAlpha)
+            stepCascadingYaws(
+                targetHeadYaw: moveYaw,
+                targetBodyYaw: moveYaw,
+                isLocomoting: true,
+                deltaTime: dt
+            )
             headPitch = AngleMath.lerp(headPitch, 0.05, t: headAlpha)
         } else {
             // At rest or pawing, head gently tracks cursor direction relative to body
-            let desiredHeadYaw = Self.angleToward(from: position, to: mouseLocation, fallback: bodyYaw)
-            let diff = AngleMath.shortestAngleDelta(from: bodyYaw, to: desiredHeadYaw)
+            let desiredHeadYaw = Self.angleToward(from: position, to: mouseLocation, fallback: pelvisYaw)
+            let diff = AngleMath.shortestAngleDelta(from: pelvisYaw, to: desiredHeadYaw)
+            var bodyTargetYaw = pelvisYaw
             if abs(diff) > 1.15 && activeAction == nil && behaviorState != .sleep {
-                let partialBody = AngleMath.normalizeAngle(bodyYaw + diff * 0.35)
-                bodyYaw = AngleMath.lerpAngle(from: bodyYaw, to: partialBody, t: bodyAlpha * 0.5)
+                bodyTargetYaw = AngleMath.normalizeAngle(pelvisYaw + diff * 0.35)
             }
-            let clampedNeckYaw = AngleMath.normalizeAngle(
-                bodyYaw + AngleMath.clamp(AngleMath.shortestAngleDelta(from: bodyYaw, to: desiredHeadYaw), min: -1.15, max: 1.15)
+            let clampedHeadTarget = AngleMath.normalizeAngle(
+                pelvisYaw + AngleMath.clamp(diff, min: -1.15, max: 1.15)
             )
-            headYaw = AngleMath.lerpAngle(from: headYaw, to: clampedNeckYaw, t: headAlpha)
+            stepCascadingYaws(
+                targetHeadYaw: clampedHeadTarget,
+                targetBodyYaw: bodyTargetYaw,
+                isLocomoting: false,
+                deltaTime: dt
+            )
 
             let cursorDist = hypot(mouseLocation.x - position.x, mouseLocation.y - position.y)
             let targetPitch = cursorDist > 1.0 ? AngleMath.clamp((mouseLocation.y - position.y) / 180.0, min: -0.18, max: 0.22) : 0.0
             headPitch = AngleMath.lerp(headPitch, targetPitch, t: headAlpha)
         }
         _ = remainingDistance
+    }
+
+    private mutating func advanceSecondarySprings(deltaTime dt: TimeInterval, previousState: CatBehaviorState) {
+        // Inject impulses on locomotion start/stop & sitting transitions
+        if (previousState == .walk || previousState == .run) && (behaviorState == .idle || behaviorState == .sit) {
+            tailRippleEnergy = min(1.0, tailRippleEnergy + 0.85)
+            squashVelocity -= 0.78
+            pitchSpringVelocity += 1.35
+        } else if previousState == .idle && (behaviorState == .sit || behaviorState == .lieDown) {
+            tailRippleEnergy = min(1.0, tailRippleEnergy + 0.55)
+            squashVelocity -= 0.55
+        } else if (previousState == .idle || previousState == .sit) && (behaviorState == .walk || behaviorState == .run) {
+            squashVelocity += 0.55
+            pitchSpringVelocity -= 0.85
+        }
+
+        // Decay post-stop/sit tail ripple within ~0.7-0.9s without blocking stationary sleep progression
+        if dt > 0 {
+            tailRippleEnergy *= exp(-dt / 0.26)
+            if tailRippleEnergy < 0.005 {
+                tailRippleEnergy = 0
+            }
+            tailRipplePhase += dt * 11.5
+            if tailRipplePhase > .pi * 200 {
+                tailRipplePhase.formTruncatingRemainder(dividingBy: .pi * 2)
+            }
+        }
+
+        // Target volume-preserving squash & stretch
+        var targetSquash = 1.0
+        switch behaviorState {
+        case .run:
+            targetSquash = 1.0 + sin(gaitPhase * 2.0) * 0.045 + 0.03
+        case .walk:
+            targetSquash = 1.0 + sin(gaitPhase * 2.0) * 0.020
+        case .pawBoth:
+            let p = activeAction.map { $0.duration > 0 ? AngleMath.clamp($0.elapsed / $0.duration, min: 0, max: 1) : 0 } ?? 0
+            targetSquash = 1.0 + CatSkeletonBuilder.pawSwipeCurve(p) * 0.09
+        case .pawLeft, .pawRight:
+            let p = activeAction.map { $0.duration > 0 ? AngleMath.clamp($0.elapsed / $0.duration, min: 0, max: 1) : 0 } ?? 0
+            targetSquash = 1.0 + CatSkeletonBuilder.pawSwipeCurve(p) * 0.05
+        case .dragPounce, .stretch:
+            targetSquash = 1.07
+        case .sit:
+            targetSquash = 0.97
+        default:
+            targetSquash = 1.0
+        }
+
+        guard dt > 0 else { return }
+
+        // Damped spring integration for squashStretch
+        let squashAccel = (targetSquash - squashStretch) * 140.0 - squashVelocity * 16.0
+        squashVelocity += squashAccel * dt
+        squashStretch = AngleMath.clamp(squashStretch + squashVelocity * dt, min: 0.87, max: 1.15)
+
+        // Damped spring integration for start/stop body pitch overshoot
+        let pitchAccel = (0.0 - bodyPitchOffset) * 120.0 - pitchSpringVelocity * 15.0
+        pitchSpringVelocity += pitchAccel * dt
+        bodyPitchOffset = AngleMath.clamp(bodyPitchOffset + pitchSpringVelocity * dt, min: -0.20, max: 0.20)
+
+        // Ear elastic micro-flutter driven by head angular velocity, speed changes & subtle idle micro-twitches
+        let turnTorque = AngleMath.clamp(-headYawVelocity * 0.014, min: -0.10, max: 0.10)
+        let speedDelta = (smoothedSpeed - previousSmoothedSpeed) / max(1e-3, dt)
+        let accelTorque = AngleMath.clamp(-speedDelta * 0.000045, min: -0.06, max: 0.06)
+
+        var idleTwitchLeft = 0.0
+        var idleTwitchRight = 0.0
+        if behaviorState == .idle || behaviorState == .sit || behaviorState == .waitThinking {
+            earIdleTwitchCooldown -= dt
+            if earIdleTwitchCooldown <= 0 {
+                earIdleTwitchCooldown = 3.2
+                if Int(elapsedTime) % 2 == 0 {
+                    leftEarVelocity += 1.45
+                } else {
+                    rightEarVelocity += 1.45
+                }
+            }
+            idleTwitchLeft = sin(elapsedTime * 1.7) * 0.015
+            idleTwitchRight = cos(elapsedTime * 1.5) * 0.015
+        }
+
+        let targetLeftEar = AngleMath.clamp(turnTorque + accelTorque + idleTwitchLeft, min: -0.13, max: 0.13)
+        let targetRightEar = AngleMath.clamp(-turnTorque + accelTorque + idleTwitchRight, min: -0.13, max: 0.13)
+
+        let leftEarAccel = (targetLeftEar - leftEarFlutter) * 185.0 - leftEarVelocity * 14.5
+        leftEarVelocity += leftEarAccel * dt
+        leftEarFlutter = AngleMath.clamp(leftEarFlutter + leftEarVelocity * dt, min: -0.14, max: 0.14)
+
+        let rightEarAccel = (targetRightEar - rightEarFlutter) * 185.0 - rightEarVelocity * 14.5
+        rightEarVelocity += rightEarAccel * dt
+        rightEarFlutter = AngleMath.clamp(rightEarFlutter + rightEarVelocity * dt, min: -0.14, max: 0.14)
     }
 
     private mutating func updatePostureBlends(deltaTime dt: TimeInterval) {
@@ -1157,15 +1539,16 @@ public struct MotionState: Sendable {
             gazeOffset = .zero
         }
 
-        // Update tail physics
+        // Update tail physics with pelvis angular velocity & post-stop/sit ripple decay
         let tailRoot = CatSkeletonBuilder.tailRootPoint(
-            bodyYaw: bodyYaw,
+            bodyYaw: pelvisYaw,
             sitBlend: sitBlend,
             lieBlend: lieBlend,
             elevationLift: 0,
             breathPhase: breathPhase
         )
-        let basis = CatSkeletonBuilder.makeBasis(yaw: bodyYaw, pitch: sitBlend * 0.56 - lieBlend * 0.06, roll: bodyRoll)
+        let basis = CatSkeletonBuilder.makeBasis(yaw: pelvisYaw, pitch: sitBlend * 0.56 - lieBlend * 0.06, roll: bodyRoll)
+        let actionProgress = activeAction.map { $0.duration > 0 ? AngleMath.clamp($0.elapsed / $0.duration, min: 0, max: 1) : 1.0 } ?? 0.0
         tailSimulation.step(
             root: tailRoot,
             bodyForward: basis.forward,
@@ -1174,7 +1557,11 @@ public struct MotionState: Sendable {
             worldDelta: worldDelta,
             tailPhase: tailPhase,
             behavior: behaviorState,
-            deltaTime: dt
+            deltaTime: dt,
+            pelvisYawVelocity: pelvisYawVelocity,
+            tailRippleEnergy: tailRippleEnergy,
+            tailRipplePhase: tailRipplePhase,
+            actionProgress: actionProgress
         )
 
         // Spawn & advance particles
@@ -1189,6 +1576,12 @@ public struct MotionState: Sendable {
         let actionProgress: Double
         if let action = activeAction, action.duration > 0 {
             actionProgress = AngleMath.clamp(action.elapsed / action.duration, min: 0.0, max: 1.0)
+        } else if behaviorState == .lieDown && configuration.lieDownTransitionDuration > 0 {
+            if previewAction == .lieDown {
+                actionProgress = lieBlend
+            } else {
+                actionProgress = AngleMath.clamp(lieDownElapsed / configuration.lieDownTransitionDuration, min: 0.0, max: 1.0)
+            }
         } else {
             actionProgress = 0.0
         }
@@ -1215,18 +1608,25 @@ public struct MotionState: Sendable {
         if toMouseLen > 0.01 {
             pawDir = Vec3(x: toMouse.x / toMouseLen, y: toMouse.y / toMouseLen, z: 0.12).normalized()
         } else {
-            pawDir = Vec3(x: cos(bodyYaw), y: sin(bodyYaw), z: 0.12).normalized()
+            pawDir = Vec3(x: cos(pelvisYaw), y: sin(pelvisYaw), z: 0.12).normalized()
         }
 
         let skeleton = CatSkeletonBuilder.buildPose(
             params: .init(
                 behavior: behaviorState,
                 expression: expression,
-                bodyYaw: bodyYaw,
+                bodyYaw: pelvisYaw,
+                pelvisYaw: pelvisYaw,
+                chestYaw: chestYaw,
+                neckYaw: neckYaw,
                 headYaw: headYaw,
                 headPitch: headPitch,
                 headRoll: headRoll,
                 bodyRoll: bodyRoll,
+                bodyPitchOffset: bodyPitchOffset,
+                squashStretch: squashStretch,
+                leftEarFlutter: leftEarFlutter,
+                rightEarFlutter: rightEarFlutter,
                 gaitPhase: gaitPhase,
                 tailPhase: tailPhase,
                 breathPhase: breathPhase,
@@ -1247,6 +1647,12 @@ public struct MotionState: Sendable {
     }
 
     private mutating func advanceBlink(deltaTime dt: TimeInterval) {
+        if behaviorState == .wakeUp {
+            blinkElapsed = nil
+            let p = activeAction.map { $0.duration > 0 ? AngleMath.clamp($0.elapsed / $0.duration, min: 0, max: 1) : 1.0 } ?? 1.0
+            eyeOpenness = AngleMath.smoothstep(min(1.0, p / 0.35))
+            return
+        }
         if behaviorState == .sleep || behaviorState == .purr || behaviorState == .dizzy || behaviorState == .meow {
             blinkElapsed = nil
             eyeOpenness = behaviorState == .sleep ? 0.0 : 1.0
@@ -1356,7 +1762,8 @@ public struct MotionState: Sendable {
                     elapsed: 0,
                     duration: configuration.dizzyActionDuration,
                     rollDirection: 1,
-                    sparkEmitted: false
+                    sparkEmitted: false,
+                    baseYaw: pelvisYaw
                 )
                 wakeFromStationaryIfNeeded()
                 return
@@ -1381,7 +1788,8 @@ public struct MotionState: Sendable {
                     elapsed: 0,
                     duration: configuration.purrActionDuration,
                     rollDirection: 1,
-                    sparkEmitted: false
+                    sparkEmitted: false,
+                    baseYaw: pelvisYaw
                 )
                 wakeFromStationaryIfNeeded()
             }

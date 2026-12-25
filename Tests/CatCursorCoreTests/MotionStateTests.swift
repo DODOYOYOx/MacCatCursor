@@ -918,10 +918,20 @@ struct MotionStateTests {
             blinkIntervalGenerator: { _ in 20.0 }
         )
 
-        // 1. Dizzy: belly-up (bodyRoll ~ pi), all 4 paws raised, 5 orbiting stars
+        // 1. Dizzy (Spin & Fall): Stage 1 spins in place (~0-0.75s), Stage 2 flips 180 deg belly-up (~0.75-3.6s)
         state.setPreviewAction(.dizzy)
         var dizzyPose: CatPose!
-        for _ in 0..<20 {
+        var spinYawAccumulated = 0.0
+        var prevDizzyHeadYaw = state.pose.skeleton.headYaw
+        for _ in 0..<36 {
+            dizzyPose = state.stepActive(mouseLocation: mouse, deltaTime: 0.02)
+            spinYawAccumulated += abs(AngleMath.shortestAngleDelta(from: prevDizzyHeadYaw, to: dizzyPose.skeleton.headYaw))
+            prevDizzyHeadYaw = dizzyPose.skeleton.headYaw
+        }
+        #expect(state.behaviorState == .dizzy)
+        #expect(spinYawAccumulated >= .pi * 2.8) // >= 1.4+ revolutions during spin stage
+
+        for _ in 0..<30 {
             dizzyPose = state.stepActive(mouseLocation: mouse, deltaTime: 0.02)
         }
         #expect(state.behaviorState == .dizzy)
@@ -973,6 +983,282 @@ struct MotionStateTests {
         let waitPose = state.stepActive(mouseLocation: mouse, deltaTime: 0.02)
         #expect(waitPose.skeleton.behaviorState == .waitThinking)
         #expect(state.refreshTier == .active)
-        #expect(ActionPreviewKind.allCases.count == 13)
+        #expect(ActionPreviewKind.allCases.count == 17)
+        #expect(CatBehaviorState.allCases.count == 17)
+    }
+
+    // MARK: - Phase 6: Metaball Silhouette Smoothing, Secondary Motion & 16+1 Actions
+
+    @Test("vImage metaball filter bridges concave corners, keeps gaps open, sharpens edges, and reuses buffers without churn")
+    func metaballSilhouetteSmoothingAndReuse() {
+        let filter = MetaballSilhouetteFilter()
+        let config = MetaballConfiguration(bodyBlurRadiusPt: 3.5, stickerBorderWidthPt: 2.90)
+
+        // Build an L-shaped 100x100 planar mask (2x Retina -> 50x50pt) plus a separate bar separated by a 10pt (20px) air gap
+        let w = 120
+        let h = 120
+        var raw = [UInt8](repeating: 0, count: w * h)
+        for y in 0..<h {
+            for x in 0..<w {
+                let inVertBar = (x >= 20 && x < 42 && y >= 20 && y < 78)
+                let inHorizBar = (x >= 20 && x < 78 && y >= 56 && y < 78)
+                let inSeparatedBar = (x >= 98 && x < 112 && y >= 20 && y < 78) // 20px = 10pt air gap from x=78
+                if inVertBar || inHorizBar || inSeparatedBar {
+                    raw[y * w + x] = 255
+                }
+            }
+        }
+
+        let first = filter.processRawPlanar(rawAlpha: raw, width: w, height: h, backingScale: 2.0, configuration: config)
+        #expect(first != nil)
+        let reallocAfterFirst = filter.bufferReallocationCount
+        #expect(reallocAfterFirst == 1)
+
+        // Repeated calls with same dimensions must reuse pre-allocated buffers (zero reallocations)
+        let second = filter.processRawPlanar(rawAlpha: raw, width: w, height: h, backingScale: 2.0, configuration: config)
+        #expect(second != nil)
+        #expect(filter.bufferReallocationCount == reallocAfterFirst)
+
+        if let res = second {
+            // 1. Concave inner corner just outside (42, 55) where raw == 0 should be bridged by soft-union fillet (> 128)
+            let cornerIdx = 55 * w + 42
+            #expect(raw[cornerIdx] == 0)
+            #expect(res.smoothedAlpha[cornerIdx] >= 120)
+            #expect(res.bodyMask[cornerIdx] >= 100)
+
+            // 2. Air gap midpoint (x = 88, y = 40) stays cleanly 0 in bodyMask (no over-merging)
+            let gapIdx = 40 * w + 88
+            #expect(res.bodyMask[gapIdx] == 0)
+
+            // 3. Convex outer edge stays crisp (few intermediate AA pixels)
+            var aaCount = 0
+            for x in 5..<25 {
+                let v = res.bodyMask[40 * w + x]
+                if v > 0 && v < 255 { aaCount += 1 }
+            }
+            #expect(aaCount <= 4)
+
+            // 4. Sticker mask expands cleanly outside bodyMask (e.g. x = 16, y = 40 is 4px = 2pt outside left edge x = 20)
+            let stickerEdgeIdx = 40 * w + 16
+            #expect(res.bodyMask[stickerEdgeIdx] == 0)
+            #expect(res.stickerMask[stickerEdgeIdx] > 100)
+        }
+
+        // End-to-end CoreGraphics rasterization & clip(to:mask:) orientation sanity + degenerate ROI safety
+        let emptyResult = filter.process(roiRect: .zero, backingScale: 2.0, configuration: config) { _ in }
+        #expect(emptyResult == nil)
+
+        let roi = CGRect(x: -30, y: -30, width: 60, height: 60)
+        let cgResult = filter.process(roiRect: roi, backingScale: 2.0, configuration: config) { ctx in
+            ctx.fillEllipse(in: CGRect(x: -12, y: -12, width: 24, height: 24))
+        }
+        #expect(cgResult != nil)
+        #expect(cgResult?.pixelWidth == 120)
+        #expect(cgResult?.pixelHeight == 120)
+
+        if let masks = cgResult {
+            var rgba = [UInt8](repeating: 0, count: 120 * 120 * 4)
+            let cs = CGColorSpaceCreateDeviceRGB()
+            if let verifyCtx = CGContext(
+                data: &rgba,
+                width: 120,
+                height: 120,
+                bitsPerComponent: 8,
+                bytesPerRow: 120 * 4,
+                space: cs,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) {
+                verifyCtx.scaleBy(x: 2.0, y: 2.0)
+                verifyCtx.translateBy(x: 30, y: 30)
+                verifyCtx.clip(to: masks.roiRect, mask: masks.bodyMask)
+                verifyCtx.setFillColor(CGColor(red: 1.0, green: 0.0, blue: 0.0, alpha: 1.0))
+                verifyCtx.fill(masks.roiRect)
+            }
+            let centerOffset = (60 * 120 + 60) * 4
+            let cornerOffset = (5 * 120 + 5) * 4
+            #expect(rgba[centerOffset] > 200 && rgba[centerOffset + 3] > 200)
+            #expect(rgba[cornerOffset] == 0 && rgba[cornerOffset + 3] == 0)
+        }
+    }
+
+    @Test("Cascading head -> neck -> chest -> pelvis yaw phase delay orders naturally on sharp turn and converges")
+    func cascadingSpinePhaseDelay() {
+        var mouse = CGPoint(x: 400, y: 400)
+        var state = MotionState(
+            initialMouseLocation: mouse,
+            blinkIntervalGenerator: { _ in 20.0 }
+        )
+
+        // Walk straight along +X so all spine yaws align near 0
+        for _ in 0..<45 {
+            mouse.x += 4.0
+            state.stepActive(mouseLocation: mouse, deltaTime: 1.0 / 60.0)
+        }
+        let baselinePelvis = state.pose.skeleton.pelvisYaw
+        #expect(abs(AngleMath.shortestAngleDelta(from: baselinePelvis, to: state.pose.skeleton.headYaw)) < 0.08)
+
+        // Suddenly turn 90 degrees toward +Y
+        for _ in 0..<4 {
+            mouse.y += 6.0
+            state.stepActive(mouseLocation: mouse, deltaTime: 1.0 / 60.0)
+        }
+        let sk = state.pose.skeleton
+        let dHead = abs(AngleMath.shortestAngleDelta(from: baselinePelvis, to: sk.headYaw))
+        let dNeck = abs(AngleMath.shortestAngleDelta(from: baselinePelvis, to: sk.neckYaw))
+        let dChest = abs(AngleMath.shortestAngleDelta(from: baselinePelvis, to: sk.chestYaw))
+        let dPelvis = abs(AngleMath.shortestAngleDelta(from: baselinePelvis, to: sk.pelvisYaw))
+
+        #expect(dHead > dNeck)
+        #expect(dNeck > dChest)
+        #expect(dChest >= dPelvis)
+
+        // Continue along +Y -> spine cascades smoothly back into alignment
+        for _ in 0..<60 {
+            mouse.y += 4.0
+            state.stepActive(mouseLocation: mouse, deltaTime: 1.0 / 60.0)
+        }
+        let convergedSk = state.pose.skeleton
+        #expect(abs(AngleMath.shortestAngleDelta(from: convergedSk.pelvisYaw, to: convergedSk.headYaw)) < 0.12)
+    }
+
+    @Test("Asymmetric feline gait curve, squash/stretch bounds, ear flutter limits, and non-blocking tail ripple")
+    func nonlinearGaitSquashStretchAndSecondaryMotion() {
+        // 1. Asymmetric gait: 42% swing with early-mid peak lift, 58% stance with landing compression
+        let earlySwing = CatSkeletonBuilder.felineGaitSample(phase: 0.16 * .pi * 2.0, isRun: false)
+        let lateSwing = CatSkeletonBuilder.felineGaitSample(phase: 0.36 * .pi * 2.0, isRun: false)
+        let earlyStance = CatSkeletonBuilder.felineGaitSample(phase: 0.48 * .pi * 2.0, isRun: false)
+        let lateStance = CatSkeletonBuilder.felineGaitSample(phase: 0.90 * .pi * 2.0, isRun: false)
+
+        #expect(earlySwing.lift > 0.85)
+        #expect(earlySwing.lift > lateSwing.lift)
+        #expect(earlyStance.lift == 0.0)
+        #expect(earlyStance.stanceCompression > 0.3)
+        #expect(lateStance.swing < -0.5)
+
+        // 2. Sudden stop & rapid turns keep squashStretch in [0.87, 1.15], all vectors finite, and allow sleep
+        var mouse = CGPoint(x: 300, y: 300)
+        let config = MotionConfiguration(
+            restingDelay: 0.4,
+            sitDelay: 1.0,
+            waitThinkingDelay: 1.8,
+            lieDownDelay: 3.0,
+            lieDownTransitionDuration: 0.75,
+            blinkIntervalRange: 20.0...20.0
+        )
+        var state = MotionState(
+            initialMouseLocation: mouse,
+            configuration: config,
+            blinkIntervalGenerator: { $0.lowerBound }
+        )
+
+        for i in 0..<40 {
+            let angle = Double(i) * 0.18
+            mouse.x += cos(angle) * 14.0
+            mouse.y += sin(angle) * 14.0
+            let p = state.stepActive(mouseLocation: mouse, deltaTime: 1.0 / 60.0)
+            #expect(p.skeleton.squashStretch >= 0.87 && p.skeleton.squashStretch <= 1.15)
+            #expect(p.skeleton.leftEar.tip.isFinite && p.skeleton.rightEar.tip.isFinite)
+        }
+
+        // Stop suddenly -> triggers ripple/squash recovery while still entering sleep cleanly
+        for _ in 0..<140 {
+            let p = state.stepActive(mouseLocation: mouse, deltaTime: 0.05)
+            #expect(p.skeleton.squashStretch >= 0.87 && p.skeleton.squashStretch <= 1.15)
+            #expect(p.skeleton.tailPoints.allSatisfy { $0.isFinite })
+        }
+        #expect(state.behaviorState == .sleep)
+        #expect(state.refreshTier == .sleeping)
+    }
+
+    @Test("New Phase 6 actions: wakeUp transition from sleep, standalone lieDown, stretch, purr-and-turn, and all 17 previews")
+    func wakeUpLieDownStretchPurrTurnAndAll17Previews() {
+        let mouse = CGPoint(x: 420, y: 420)
+        let config = MotionConfiguration(
+            restingDelay: 0.3,
+            sitDelay: 0.8,
+            waitThinkingDelay: 1.4,
+            lieDownDelay: 2.2,
+            lieDownTransitionDuration: 0.75,
+            blinkIntervalRange: 20.0...20.0
+        )
+        var state = MotionState(
+            initialMouseLocation: mouse,
+            configuration: config,
+            blinkIntervalGenerator: { $0.lowerBound }
+        )
+
+        // Advance into lieDown and verify standalone ~0.75s transition smoothness before sleep
+        for _ in 0..<48 { // 2.4s -> inside lieDown
+            state.stepActive(mouseLocation: mouse, deltaTime: 0.05)
+        }
+        #expect(state.behaviorState == .lieDown)
+        let earlyLieHeadZ = state.pose.skeleton.head.z
+
+        for _ in 0..<10 { // +0.5s -> deeper into lieDown
+            state.stepActive(mouseLocation: mouse, deltaTime: 0.05)
+        }
+        #expect(state.pose.skeleton.head.z <= earlyLieHeadZ)
+
+        for _ in 0..<10 {
+            state.stepActive(mouseLocation: mouse, deltaTime: 0.05)
+        }
+        #expect(state.behaviorState == .sleep)
+        #expect(state.refreshTier == .sleeping)
+
+        // Wake via mouse movement -> must enter .wakeUp transition (~0.65s) instead of snapping to idle
+        let wakeResult = state.pollSleep(mouseLocation: CGPoint(x: 432, y: 420), deltaTime: 0.1)
+        #expect(wakeResult.shouldWake)
+        #expect(state.behaviorState == .wakeUp)
+        #expect(state.refreshTier == .active)
+
+        let earlyWakePose = state.stepActive(mouseLocation: CGPoint(x: 432, y: 420), deltaTime: 0.08)
+        #expect(state.behaviorState == .wakeUp)
+        var lateWakePose: CatPose = earlyWakePose
+        for _ in 0..<9 { // +0.45s -> ~0.53s inside 0.65s wakeUp
+            lateWakePose = state.stepActive(mouseLocation: CGPoint(x: 432, y: 420), deltaTime: 0.05)
+        }
+        #expect(state.behaviorState == .wakeUp)
+        #expect(lateWakePose.skeleton.eyeOpenness > earlyWakePose.skeleton.eyeOpenness)
+        #expect(lateWakePose.skeleton.rump.z > earlyWakePose.skeleton.rump.z)
+
+        // Finish wakeUp -> returns cleanly to idle/follow
+        for _ in 0..<10 {
+            state.stepActive(mouseLocation: CGPoint(x: 432, y: 420), deltaTime: 0.03)
+        }
+        #expect(state.behaviorState != .wakeUp)
+
+        // Stretch preview: front paws stretch forward and rump stays elevated
+        state.setPreviewAction(.stretch)
+        var stretchPose: CatPose!
+        for _ in 0..<30 { // ~0.90s mid-stretch
+            stretchPose = state.stepActive(mouseLocation: mouse, deltaTime: 0.03)
+        }
+        #expect(stretchPose.skeleton.behaviorState == .stretch)
+        #expect(stretchPose.skeleton.rump.z > stretchPose.skeleton.chest.z + 3.0)
+        let frontSpan = (stretchPose.skeleton.frontLeftLeg.paw - stretchPose.skeleton.backLeftLeg.paw).length
+        #expect(frontSpan > 26.0)
+
+        // Purr and turn preview: rotates smoothly in place while holding happy expression and 3 hearts
+        state.setPreviewAction(.purr)
+        let startPurrYaw = state.pose.skeleton.pelvisYaw
+        var maxYawDelta = 0.0
+        for _ in 0..<50 {
+            let p = state.stepActive(mouseLocation: mouse, deltaTime: 0.03)
+            maxYawDelta = max(maxYawDelta, abs(AngleMath.shortestAngleDelta(from: startPurrYaw, to: p.skeleton.pelvisYaw)))
+        }
+        #expect(maxYawDelta > 1.2)
+        #expect(state.pose.skeleton.expression == .happy)
+        #expect(state.pose.particles.filter { $0.kind == .heart }.count == 3)
+
+        // All 17 previews step cleanly with finite geometry
+        for preview in ActionPreviewKind.allCases {
+            state.setPreviewAction(preview)
+            for _ in 0..<12 {
+                let p = state.stepActive(mouseLocation: mouse, deltaTime: 0.03)
+                #expect(state.refreshTier == .active)
+                #expect(p.skeleton.head.isFinite && p.skeleton.rump.isFinite)
+                #expect(p.skeleton.tailPoints.allSatisfy { $0.isFinite })
+            }
+        }
     }
 }

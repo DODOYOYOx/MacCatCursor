@@ -195,6 +195,7 @@ final class CatRendererView: NSView {
     private var displayLink: CADisplayLink?
     private var proxy: DisplayLinkProxy?
     private var currentTier: RefreshTier = .active
+    private let metaballFilter = MetaballSilhouetteFilter()
 
     // Pre-allocated scratch buffers reused every frame (zero per-frame heap array churn)
     private var projectedSpinePoints: [ProjectedPoint] = []
@@ -337,18 +338,57 @@ final class CatRendererView: NSView {
         // Prepare reusable projected spine, smooth tail ribbon, limbs, and depth units
         let catBounds = prepareFrameGeometry(skeleton: sk, projection: projection, scale: scale)
         let headDepth = projection.project(sk.head).viewDepth
+        let backingScale = window?.backingScaleFactor ?? NSScreen.main?.backingScaleFactor ?? 2.0
+        let metaballConfig = MetaballConfiguration(
+            bodyBlurRadiusPt: AngleMath.clamp(2.4 + 0.7 * scale, min: 3.2, max: 4.0),
+            stickerBorderWidthPt: sizePreset.stickerBorderWidth
+        )
+        let metaballMasks = metaballFilter.process(
+            roiRect: catBounds,
+            backingScale: backingScale,
+            configuration: metaballConfig,
+            includeRimMask: paletteID != .obsidian
+        ) { maskCtx in
+            rasterizeMetaballSilhouette(skeleton: sk, projection: projection, scale: scale, in: maskCtx)
+        }
 
         // Layer 1: 7-layer stacked translucent ground shadow & micro paw contact shadows (z = 0)
         drawSoftGroundShadows(skeleton: sk, projection: projection, scale: scale, in: ctx)
 
-        // Layer 2: Unified seamless die-cut warm-white (#F6F6F3) sticker silhouette
-        drawStickerBackingPass(skeleton: sk, projection: projection, scale: scale, in: ctx)
+        // Layer 2: Unified seamless die-cut warm-white (#F6F6F3) metaball sticker silhouette
+        if let masks = metaballMasks {
+            ctx.saveGState()
+            ctx.clip(to: masks.roiRect, mask: masks.stickerMask)
+            ctx.setFillColor(cgPalette.stickerBorder)
+            ctx.fill(masks.roiRect)
+            ctx.restoreGState()
+
+            if let rimMask = masks.rimMask {
+                ctx.saveGState()
+                ctx.clip(to: masks.roiRect, mask: rimMask)
+                ctx.setFillColor(cgPalette.outerRimTint)
+                ctx.fill(masks.roiRect)
+                ctx.restoreGState()
+            }
+        } else {
+            drawStickerBackingPass(skeleton: sk, projection: projection, scale: scale, in: ctx)
+        }
 
         // Background orbiting dizzy stars (behind the head in 3D space)
         drawOrbitingStars(pose.particles, headDepth: headDepth, drawFrontSide: false, projection: projection, scale: scale, in: ctx)
 
-        // Layer 3: Unified zero-stroke matte volumetric fill + clipped crisp fur markings
-        drawUnifiedVolumetricCatLayer(skeleton: sk, projection: projection, scale: scale, catBounds: catBounds, in: ctx)
+        // Layer 3: Unified zero-stroke matte volumetric fill clipped cleanly into smoothed metaball bodyMask
+        if let masks = metaballMasks {
+            ctx.saveGState()
+            ctx.clip(to: masks.roiRect, mask: masks.bodyMask)
+            // 100% solid base coat fill ensures all concave metaball fillet bridges have zero pinholes
+            ctx.setFillColor(cgPalette.baseCoat)
+            ctx.fill(masks.roiRect)
+            drawUnifiedVolumetricCatLayer(skeleton: sk, projection: projection, scale: scale, catBounds: masks.roiRect, useOuterLayer: false, in: ctx)
+            ctx.restoreGState()
+        } else {
+            drawUnifiedVolumetricCatLayer(skeleton: sk, projection: projection, scale: scale, catBounds: catBounds, useOuterLayer: true, in: ctx)
+        }
 
         // Layer 4: Restrained open single-line occlusion rim arcs (>= 1px)
         drawRestrainedStructureArcs(skeleton: sk, projection: projection, scale: scale, in: ctx)
@@ -571,7 +611,7 @@ final class CatRendererView: NSView {
         guard minX.isFinite, maxX.isFinite, minY.isFinite, maxY.isFinite, maxX >= minX, maxY >= minY else {
             return bounds.offsetBy(dx: -bounds.midX, dy: -bounds.midY)
         }
-        let pad = CGFloat(10.0 * scale)
+        let pad = max(CGFloat(10.5 * scale), CGFloat(sizePreset.stickerBorderWidth + 9.0))
         return CGRect(
             x: minX - pad,
             y: minY - pad,
@@ -803,6 +843,57 @@ final class CatRendererView: NSView {
         ctx.restoreGState()
     }
 
+    /// Rasterizes the solid (`alpha = 255`) cat silhouette inside the tight offscreen ROI buffer,
+    /// adding slight tip preservation compensation at pointed ear tips and the slender tail tip
+    /// so metaball soft-union rounding bridges concave joints without eroding sharp tips.
+    private func rasterizeMetaballSilhouette(
+        skeleton sk: CatSkeletonPose,
+        projection: Projection3D,
+        scale: Double,
+        in ctx: CGContext
+    ) {
+        let solid = CGColor(gray: 1.0, alpha: 1.0)
+        fillUnifiedSilhouette(
+            skeleton: sk,
+            projection: projection,
+            scale: scale,
+            inflation: 0.0,
+            color: solid,
+            in: ctx
+        )
+
+        // Micro tip compensation for sharp ear tips & thin tail tip so blur + threshold preserves full silhouette reach
+        ctx.saveGState()
+        ctx.setFillColor(solid)
+        ctx.setStrokeColor(solid)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        let earTipStroke = max(0.75, CGFloat(0.85 * scale))
+        ctx.setLineWidth(earTipStroke)
+        for ear in [sk.leftEar, sk.rightEar] {
+            let pOuter = projection.project(ear.baseOuter).screen
+            let pInner = projection.project(ear.baseInner).screen
+            let pTip = projection.project(ear.tip).screen
+            let earPath = buildRoundedEarPath(baseOuter: pOuter, baseInner: pInner, tip: pTip)
+            ctx.addPath(earPath)
+            ctx.strokePath()
+        }
+
+        if smoothTailPoints.count >= 4 {
+            let n = smoothTailPoints.count
+            let startIdx = max(0, Int(Double(n) * 0.72))
+            for i in startIdx..<n {
+                let u = CGFloat(i - startIdx + 1) / CGFloat(max(1, n - startIdx))
+                let boost = CGFloat(0.45 * scale) * u
+                let r = smoothTailRadii[i] + boost
+                let pt = smoothTailPoints[i]
+                ctx.fillEllipse(in: CGRect(x: pt.x - r, y: pt.y - r, width: r * 2, height: r * 2))
+            }
+        }
+        ctx.restoreGState()
+    }
+
     // MARK: - Layer 3: Unified Zero-Stroke Volumetric Body + Clipped Markings + Global Lighting
 
     private func drawUnifiedVolumetricCatLayer(
@@ -810,10 +901,13 @@ final class CatRendererView: NSView {
         projection: Projection3D,
         scale: Double,
         catBounds: CGRect,
+        useOuterLayer: Bool = true,
         in ctx: CGContext
     ) {
         ctx.saveGState()
-        ctx.beginTransparencyLayer(in: catBounds, auxiliaryInfo: nil)
+        if useOuterLayer {
+            ctx.beginTransparencyLayer(in: catBounds, auxiliaryInfo: nil)
+        }
 
         for unit in renderUnits {
             switch unit.payload {
@@ -841,7 +935,9 @@ final class CatRendererView: NSView {
             }
         }
 
-        ctx.endTransparencyLayer()
+        if useOuterLayer {
+            ctx.endTransparencyLayer()
+        }
         ctx.restoreGState()
     }
 
@@ -928,8 +1024,8 @@ final class CatRendererView: NSView {
             drawChestBib(skeleton: sk, projection: projection, scale: scale, in: ctx)
         }
 
-        // Exposed soft belly patch when flipped belly-up in dizzy state
-        if sk.behaviorState == .dizzy {
+        // Exposed soft belly patch when flipped belly-up in dizzy Stage 2
+        if sk.behaviorState == .dizzy && abs(sk.bodyRoll) > 1.5 {
             let bellyPos = projection.project(sk.torso - sk.bodyUp * 3.6).screen
             let rx = CGFloat(8.5 * scale)
             let ry = CGFloat(4.8 * scale)
@@ -1071,9 +1167,23 @@ final class CatRendererView: NSView {
         ctx.addPath(earPath)
         ctx.clip()
 
-        // Crisp matte fill without blurry gradients
+        // Crisp matte fill without blurry gradients (hairline stroke ensures colored ear tips match bodyMask)
         ctx.setFillColor(earCoat)
         ctx.fill(earPath.boundingBoxOfPath)
+        ctx.restoreGState()
+
+        ctx.saveGState()
+        ctx.setStrokeColor(earCoat)
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+        ctx.setLineWidth(max(0.75, CGFloat(0.85 * scale)))
+        ctx.addPath(earPath)
+        ctx.strokePath()
+        ctx.restoreGState()
+
+        ctx.saveGState()
+        ctx.addPath(earPath)
+        ctx.clip()
 
         // Crisp rounded-triangle pink inner ear pocket when facing camera
         if showInner {
