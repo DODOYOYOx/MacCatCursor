@@ -28,12 +28,19 @@ final class OverlayPanelManager {
 
     private let sleepPollInterval: TimeInterval = 0.12
 
-    init(palette: CatPaletteID, sizePreset: CatSizePreset) {
+    init(
+        palette: CatPaletteID,
+        sizePreset: CatSizePreset,
+        followFeelMode: FollowFeelMode = .spring
+    ) {
         let size = OverlayPanel.defaultSize
         self.panel = OverlayPanel(size: size)
         self.rendererView = CatRendererView(frame: NSRect(origin: .zero, size: size))
         self.eventMonitor = GlobalEventMonitor()
-        self.motionState = MotionState(initialMouseLocation: NSEvent.mouseLocation)
+        self.motionState = MotionState(
+            initialMouseLocation: NSEvent.mouseLocation,
+            configuration: MotionConfiguration(followFeelMode: followFeelMode)
+        )
 
         self.rendererView.updateAppearance(palette: palette, size: sizePreset)
         self.panel.contentView = rendererView
@@ -68,6 +75,17 @@ final class OverlayPanelManager {
 
     func updateAppearance(palette: CatPaletteID, size: CatSizePreset) {
         rendererView.updateAppearance(palette: palette, size: size)
+    }
+
+    func setFollowFeelMode(_ mode: FollowFeelMode) {
+        motionState.setFollowFeelMode(mode)
+    }
+
+    func setShowBones(_ enabled: Bool) {
+        rendererView.setShowBones(enabled)
+        if isVisible {
+            rendererView.displayIfNeeded()
+        }
     }
 
     func setPreviewAction(_ preview: ActionPreviewKind?) {

@@ -48,6 +48,15 @@ private struct ResolvedCGPalette {
     let meowTonguePink: CGColor
     let bubbleInk: CGColor
     let spinnerDotBase: CGColor
+    let yarnCoral: CGColor
+    let yarnCoralShade: CGColor
+    let yarnCoralHighlight: CGColor
+    let boneSpine: CGColor
+    let boneEar: CGColor
+    let boneFrontLimb: CGColor
+    let boneBackLimb: CGColor
+    let boneTail: CGColor
+    let boneEyeNormal: CGColor
 
     /// Pre-interpolated depth-darkening ramps (index 0 = full lit, last = clean far-side depth shade).
     let coatDepthRamp: [CGColor]
@@ -89,6 +98,15 @@ private struct ResolvedCGPalette {
         self.spinnerDotBase = id == .obsidian
             ? CGColor(red: 63.0 / 255.0, green: 63.0 / 255.0, blue: 68.0 / 255.0, alpha: 1.0)
             : CGColor(red: 0.28, green: 0.31, blue: 0.38, alpha: 1.0)
+        self.yarnCoral = CGColor(red: 232.0 / 255.0, green: 93.0 / 255.0, blue: 90.0 / 255.0, alpha: 1.0)
+        self.yarnCoralShade = CGColor(red: 185.0 / 255.0, green: 61.0 / 255.0, blue: 59.0 / 255.0, alpha: 1.0)
+        self.yarnCoralHighlight = CGColor(red: 248.0 / 255.0, green: 173.0 / 255.0, blue: 170.0 / 255.0, alpha: 0.92)
+        self.boneSpine = CGColor(red: 56.0 / 255.0, green: 189.0 / 255.0, blue: 248.0 / 255.0, alpha: 1.0)     // #38BDF8
+        self.boneEar = CGColor(red: 52.0 / 255.0, green: 211.0 / 255.0, blue: 153.0 / 255.0, alpha: 1.0)       // #34D399
+        self.boneFrontLimb = CGColor(red: 251.0 / 255.0, green: 146.0 / 255.0, blue: 60.0 / 255.0, alpha: 1.0) // #FB923C
+        self.boneBackLimb = CGColor(red: 244.0 / 255.0, green: 114.0 / 255.0, blue: 182.0 / 255.0, alpha: 1.0) // #F472B6
+        self.boneTail = CGColor(red: 192.0 / 255.0, green: 132.0 / 255.0, blue: 252.0 / 255.0, alpha: 1.0)      // #C084FC
+        self.boneEyeNormal = CGColor(red: 250.0 / 255.0, green: 204.0 / 255.0, blue: 21.0 / 255.0, alpha: 1.0) // #FACC15
 
         let rampSteps = 8
         self.coatDepthRamp = (0..<rampSteps).map { idx in
@@ -189,6 +207,7 @@ final class CatRendererView: NSView {
     private var subpixelOffset: CGPoint = .zero
     private var paletteID: CatPaletteID = .obsidian
     private var sizePreset: CatSizePreset = .medium
+    private var showBones: Bool = false
     private var cgPalette = ResolvedCGPalette(.obsidian)
     private let meowFont: CTFont = CTFontCreateWithName("Helvetica-Bold" as CFString, 11.5, nil)
 
@@ -250,6 +269,12 @@ final class CatRendererView: NSView {
             cgPalette = ResolvedCGPalette(palette)
         }
         sizePreset = size
+        needsDisplay = true
+    }
+
+    func setShowBones(_ enabled: Bool) {
+        guard showBones != enabled else { return }
+        showBones = enabled
         needsDisplay = true
     }
 
@@ -408,6 +433,19 @@ final class CatRendererView: NSView {
         }
 
         ctx.restoreGState()
+
+        // Layer 5 (Panel-space): Elastic drag yarn curve + coral yarn ball with #F6F6F3 sticker border
+        if pose.dragYarn.alpha > 0.01 {
+            drawDragYarn(pose: pose, scale: scale, in: ctx)
+        }
+
+        // Layer 6: Lightweight vector bone debug overlay (zero extra offscreen buffer allocation)
+        if showBones {
+            ctx.saveGState()
+            ctx.translateBy(x: centerX, y: baselineY)
+            drawBonesDebugOverlay(skeleton: sk, projection: projection, in: ctx)
+            ctx.restoreGState()
+        }
     }
 
     // MARK: - Geometry Preparation (Reusable Buffers)
@@ -2251,5 +2289,286 @@ final class CatRendererView: NSView {
         ctx.addLine(to: CGPoint(x: a.x + n2x * ra, y: a.y + n2y * ra))
         ctx.closePath()
         ctx.fillPath()
+    }
+
+    // MARK: - Layer 5 (Panel-Space): Elastic Drag Yarn
+
+    private func drawDragYarn(pose: CatPose, scale: Double, in ctx: CGContext) {
+        guard let yarn = DragYarnGeometry.compute(
+            skeleton: pose.skeleton,
+            yarnState: pose.dragYarn,
+            scale: scale,
+            panelSize: bounds.size,
+            subpixelOffset: subpixelOffset
+        ) else {
+            return
+        }
+
+        let uiScale = CGFloat(min(scale, 1.65))
+        let borderScale = CGFloat(sizePreset.stickerBorderWidth / 2.90)
+        let yarnWidth = max(1.8, 1.85 * uiScale)
+        let borderExpand = 2.4 * borderScale
+        let ballR = CGFloat(yarn.ballRadius)
+        let ballBorderR = ballR + 1.55 * borderScale
+
+        ctx.saveGState()
+        if yarn.alpha < 0.99 {
+            ctx.setAlpha(CGFloat(yarn.alpha))
+            ctx.beginTransparencyLayer(in: bounds, auxiliaryInfo: nil)
+        }
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        // 1. Warm-white (#F6F6F3) sticker border beneath yarn curve & ball
+        ctx.setStrokeColor(cgPalette.stickerBorder)
+        ctx.setLineWidth(yarnWidth + borderExpand * 2.0)
+        ctx.move(to: yarn.start)
+        ctx.addQuadCurve(to: yarn.end, control: yarn.control)
+        ctx.strokePath()
+
+        ctx.setFillColor(cgPalette.stickerBorder)
+        ctx.fillEllipse(in: CGRect(
+            x: yarn.end.x - ballBorderR,
+            y: yarn.end.y - ballBorderR,
+            width: ballBorderR * 2.0,
+            height: ballBorderR * 2.0
+        ))
+
+        // 2. Coral-red (#E85D5A) elastic yarn cord
+        ctx.setStrokeColor(cgPalette.yarnCoral)
+        ctx.setLineWidth(yarnWidth)
+        ctx.move(to: yarn.start)
+        ctx.addQuadCurve(to: yarn.end, control: yarn.control)
+        ctx.strokePath()
+
+        // 3. Coral-red yarn ball with clipped winding texture arcs
+        let ballRect = CGRect(
+            x: yarn.end.x - ballR,
+            y: yarn.end.y - ballR,
+            width: ballR * 2.0,
+            height: ballR * 2.0
+        )
+        ctx.setFillColor(cgPalette.yarnCoral)
+        ctx.fillEllipse(in: ballRect)
+
+        ctx.saveGState()
+        ctx.addEllipse(in: ballRect)
+        ctx.clip()
+
+        // Subtle warm shading crescent
+        ctx.setFillColor(cgPalette.yarnCoralShade)
+        ctx.setAlpha(0.28)
+        ctx.fillEllipse(in: ballRect.offsetBy(dx: ballR * 0.28, dy: -ballR * 0.28))
+        ctx.setAlpha(1.0)
+
+        // 3 curved yarn-winding lines
+        let texWidth = max(0.85, ballR * 0.16)
+        ctx.setLineWidth(texWidth)
+        ctx.setStrokeColor(cgPalette.yarnCoralHighlight)
+        ctx.move(to: CGPoint(x: yarn.end.x - ballR * 0.82, y: yarn.end.y + ballR * 0.35))
+        ctx.addQuadCurve(
+            to: CGPoint(x: yarn.end.x + ballR * 0.65, y: yarn.end.y + ballR * 0.62),
+            control: CGPoint(x: yarn.end.x - ballR * 0.05, y: yarn.end.y + ballR * 0.04)
+        )
+        ctx.strokePath()
+
+        ctx.setStrokeColor(cgPalette.yarnCoralShade)
+        ctx.move(to: CGPoint(x: yarn.end.x - ballR * 0.72, y: yarn.end.y - ballR * 0.18))
+        ctx.addQuadCurve(
+            to: CGPoint(x: yarn.end.x + ballR * 0.85, y: yarn.end.y + ballR * 0.08),
+            control: CGPoint(x: yarn.end.x + ballR * 0.12, y: yarn.end.y - ballR * 0.42)
+        )
+        ctx.strokePath()
+
+        ctx.move(to: CGPoint(x: yarn.end.x - ballR * 0.30, y: yarn.end.y - ballR * 0.86))
+        ctx.addQuadCurve(
+            to: CGPoint(x: yarn.end.x + ballR * 0.38, y: yarn.end.y + ballR * 0.82),
+            control: CGPoint(x: yarn.end.x + ballR * 0.35, y: yarn.end.y - ballR * 0.06)
+        )
+        ctx.strokePath()
+
+        ctx.restoreGState()
+
+        if yarn.alpha < 0.99 {
+            ctx.endTransparencyLayer()
+        }
+        ctx.restoreGState()
+    }
+
+    // MARK: - Layer 6: Lightweight Vector Show-Bones Overlay (Zero Offscreen Buffers)
+
+    private func drawBonesDebugOverlay(
+        skeleton sk: CatSkeletonPose,
+        projection: Projection3D,
+        in ctx: CGContext
+    ) {
+        ctx.saveGState()
+        ctx.setLineCap(.round)
+        ctx.setLineJoin(.round)
+
+        let boneLineWidth: CGFloat = 1.5
+        let jointRadius: CGFloat = 2.2
+
+        func drawJointDot(_ pt: CGPoint, radius: CGFloat = jointRadius, color: CGColor) {
+            ctx.setFillColor(color)
+            ctx.fillEllipse(in: CGRect(x: pt.x - radius, y: pt.y - radius, width: radius * 2.0, height: radius * 2.0))
+        }
+
+        func drawArrowhead(from start: CGPoint, to tip: CGPoint, size: CGFloat = 4.2) {
+            let dx = tip.x - start.x
+            let dy = tip.y - start.y
+            let len = hypot(dx, dy)
+            guard len > 1e-3 else { return }
+            let ux = dx / len
+            let uy = dy / len
+            let px = -uy
+            let py = ux
+            let back = CGPoint(x: tip.x - ux * size, y: tip.y - uy * size)
+            ctx.move(to: CGPoint(x: back.x + px * size * 0.55, y: back.y + py * size * 0.55))
+            ctx.addLine(to: tip)
+            ctx.addLine(to: CGPoint(x: back.x - px * size * 0.55, y: back.y - py * size * 0.55))
+            ctx.strokePath()
+        }
+
+        // 1. Spine & head axis (#38BDF8 sky blue)
+        ctx.setStrokeColor(cgPalette.boneSpine)
+        ctx.setLineWidth(boneLineWidth)
+        let pRump = projection.project(sk.rump).screen
+        let pTorso = projection.project(sk.torso).screen
+        let pChest = projection.project(sk.chest).screen
+        let pNeck = projection.project(sk.neck).screen
+        let pHead = projection.project(sk.head).screen
+        let pHeadForward = projection.project(sk.head + sk.headForward * 8.0).screen
+
+        if sk.spinePoints.count >= 2 {
+            let first = projection.project(sk.spinePoints[0]).screen
+            ctx.move(to: first)
+            for idx in 1..<sk.spinePoints.count {
+                ctx.addLine(to: projection.project(sk.spinePoints[idx]).screen)
+            }
+            ctx.addLine(to: pHead)
+        } else {
+            ctx.move(to: pRump)
+            ctx.addLine(to: pTorso)
+            ctx.addLine(to: pChest)
+            ctx.addLine(to: pNeck)
+            ctx.addLine(to: pHead)
+        }
+        ctx.strokePath()
+
+        ctx.move(to: pHead)
+        ctx.addLine(to: pHeadForward)
+        ctx.strokePath()
+        drawArrowhead(from: pHead, to: pHeadForward, size: 4.0)
+
+        for pt in [pRump, pTorso, pChest, pNeck, pHead] {
+            drawJointDot(pt, color: cgPalette.boneSpine)
+        }
+
+        // 2. Ear bones (#34D399 emerald green): crown -> ear root -> ear tip
+        let pCrown = projection.project(sk.head + sk.headUp * (sk.headRadius * 0.55)).screen
+        drawJointDot(pCrown, radius: 1.9, color: cgPalette.boneEar)
+        for ear in [sk.leftEar, sk.rightEar] {
+            let earRoot3D = (ear.baseOuter + ear.baseInner) * 0.5
+            let pBaseOuter = projection.project(ear.baseOuter).screen
+            let pBaseInner = projection.project(ear.baseInner).screen
+            let pEarRoot = projection.project(earRoot3D).screen
+            let pEarTip = projection.project(ear.tip).screen
+
+            ctx.setStrokeColor(cgPalette.boneEar)
+            ctx.setLineWidth(boneLineWidth)
+            ctx.move(to: pCrown)
+            ctx.addLine(to: pEarRoot)
+            ctx.addLine(to: pEarTip)
+            ctx.strokePath()
+
+            ctx.setAlpha(0.55)
+            ctx.setLineWidth(1.0)
+            ctx.move(to: pBaseOuter)
+            ctx.addLine(to: pBaseInner)
+            ctx.strokePath()
+            ctx.setAlpha(1.0)
+
+            drawJointDot(pEarRoot, radius: 1.9, color: cgPalette.boneEar)
+            drawJointDot(pEarTip, radius: 2.1, color: cgPalette.boneEar)
+        }
+
+        // 3. Front 3-segment feline limbs (#FB923C warm orange): shoulder -> elbow -> wrist -> paw
+        ctx.setStrokeColor(cgPalette.boneFrontLimb)
+        ctx.setLineWidth(boneLineWidth)
+        for limb in [sk.frontLeftLeg, sk.frontRightLeg] {
+            let p0 = projection.project(limb.root).screen
+            let p1 = projection.project(limb.joint).screen
+            let p2 = projection.project(limb.ankle).screen
+            let p3 = projection.project(limb.paw).screen
+            ctx.move(to: p0)
+            ctx.addLine(to: p1)
+            ctx.addLine(to: p2)
+            ctx.addLine(to: p3)
+            ctx.strokePath()
+            for pt in [p0, p1, p2, p3] {
+                drawJointDot(pt, color: cgPalette.boneFrontLimb)
+            }
+        }
+
+        // 4. Hind 3-segment feline limbs (#F472B6 coral pink): hip -> knee -> hock -> paw
+        ctx.setStrokeColor(cgPalette.boneBackLimb)
+        ctx.setLineWidth(boneLineWidth)
+        for limb in [sk.backLeftLeg, sk.backRightLeg] {
+            let p0 = projection.project(limb.root).screen
+            let p1 = projection.project(limb.joint).screen
+            let p2 = projection.project(limb.ankle).screen
+            let p3 = projection.project(limb.paw).screen
+            ctx.move(to: p0)
+            ctx.addLine(to: p1)
+            ctx.addLine(to: p2)
+            ctx.addLine(to: p3)
+            ctx.strokePath()
+            for pt in [p0, p1, p2, p3] {
+                drawJointDot(pt, color: cgPalette.boneBackLimb)
+            }
+        }
+
+        // 5. 10-segment tail bone chain (#C084FC lavender)
+        if sk.tailPoints.count >= 2 {
+            ctx.setStrokeColor(cgPalette.boneTail)
+            ctx.setLineWidth(1.35)
+            let pTail0 = projection.project(sk.tailPoints[0]).screen
+            ctx.move(to: pTail0)
+            for idx in 1..<sk.tailPoints.count {
+                ctx.addLine(to: projection.project(sk.tailPoints[idx]).screen)
+            }
+            ctx.strokePath()
+
+            for pt3D in sk.tailPoints {
+                drawJointDot(projection.project(pt3D).screen, radius: 1.75, color: cgPalette.boneTail)
+            }
+        }
+
+        // 6. Left/Right eye outward normals (#FACC15 bright gold; faded & dashed when back-facing)
+        ctx.setStrokeColor(cgPalette.boneEyeNormal)
+        for eye in [sk.leftEye, sk.rightEye] {
+            let facing = projection.facingDot(eye.normal)
+            let pEye = projection.project(eye.position).screen
+            let pTip = projection.project(eye.position + eye.normal * 8.5).screen
+            let isFrontFacing = facing > 0.08
+
+            ctx.saveGState()
+            ctx.setAlpha(isFrontFacing ? 0.95 : 0.40)
+            ctx.setLineWidth(isFrontFacing ? 1.55 : 1.15)
+            if !isFrontFacing {
+                ctx.setLineDash(phase: 0, lengths: [2.5, 2.5])
+            }
+            ctx.move(to: pEye)
+            ctx.addLine(to: pTip)
+            ctx.strokePath()
+
+            ctx.setLineDash(phase: 0, lengths: [])
+            drawArrowhead(from: pEye, to: pTip, size: 3.6)
+            drawJointDot(pEye, radius: isFrontFacing ? 2.1 : 1.7, color: cgPalette.boneEyeNormal)
+            ctx.restoreGState()
+        }
+
+        ctx.restoreGState()
     }
 }

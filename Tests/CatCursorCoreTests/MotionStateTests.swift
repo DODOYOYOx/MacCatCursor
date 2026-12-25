@@ -1261,4 +1261,287 @@ struct MotionStateTests {
             }
         }
     }
+
+    // MARK: - Phase 7: X-Axis ZCR Shake, Critically Damped Spring & Drag Yarn
+
+    @Test("0.5s X-axis zero-crossing rate filters tremors/drift, triggers purr at >=3 and dizzy at >=6 identically across modes")
+    func zeroCrossingShakeThresholdsAndNoiseRejection() {
+        let defaultConfig = MotionConfiguration(blinkIntervalRange: 20.0...20.0)
+        #expect(defaultConfig.petReversalWindow == 0.50)
+        #expect(defaultConfig.dizzyReversalWindow == 0.50)
+        #expect(defaultConfig.petRequiredReversals == 3)
+        #expect(defaultConfig.dizzyRequiredReversals == 6)
+        #expect(defaultConfig.xDeadzoneSpeed == 60.0)
+        #expect(defaultConfig.minHorizontalReversalDistance >= 12.0)
+
+        // 1a. Micro-tremor below minHorizontalReversalDistance (8pt < 14pt) must NOT trigger purr or dizzy
+        var tremorState = MotionState(
+            initialMouseLocation: CGPoint(x: 400, y: 400),
+            configuration: defaultConfig,
+            blinkIntervalGenerator: { $0.lowerBound }
+        )
+        var tremorMouse = CGPoint(x: 400, y: 400)
+        for dx in [8.0, -8.0, 8.0, -8.0, 8.0, -8.0, 8.0] {
+            tremorMouse.x += dx
+            tremorState.stepActive(mouseLocation: tremorMouse, deltaTime: 0.02)
+        }
+        #expect(tremorState.behaviorState != .purr)
+        #expect(tremorState.behaviorState != .dizzy)
+
+        // 1b. Slow drift below X-axis velocity deadzone (|vx| = 40 pt/s < 60 pt/s) must NOT trigger
+        var slowState = MotionState(
+            initialMouseLocation: CGPoint(x: 400, y: 400),
+            configuration: defaultConfig,
+            blinkIntervalGenerator: { $0.lowerBound }
+        )
+        var slowMouse = CGPoint(x: 400, y: 400)
+        for dx in [20.0, -20.0, 20.0, -20.0, 20.0] {
+            for _ in 0..<25 { // 0.50s per 20pt stroke -> 40 pt/s
+                slowMouse.x += dx / 25.0
+                slowState.stepActive(mouseLocation: slowMouse, deltaTime: 0.02)
+            }
+        }
+        #expect(slowState.behaviorState != .purr)
+        #expect(slowState.behaviorState != .dizzy)
+
+        // 2. Gentle back-and-forth (~3 reversals in <= 0.5s near cat, ~220 pt/s) triggers purr
+        // Test both Basic Follow (no events) and Full Interactive (with .mouseMoved events) paths
+        for includeMouseEvents in [false, true] {
+            var petState = MotionState(
+                initialMouseLocation: CGPoint(x: 400, y: 400),
+                configuration: defaultConfig,
+                blinkIntervalGenerator: { $0.lowerBound }
+            )
+            var petMouse = CGPoint(x: 400, y: 400)
+            for dx in [20.0, -20.0, 20.0, -20.0] {
+                for _ in 0..<4 { // 0.08s per 20pt stroke -> 250 pt/s, 3 reversals in 0.32s
+                    petMouse.x += dx / 4.0
+                    petState.stepActive(
+                        mouseLocation: petMouse,
+                        deltaTime: 0.02,
+                        events: includeMouseEvents ? [.mouseMoved] : []
+                    )
+                }
+            }
+            #expect(petState.behaviorState == .purr)
+            #expect(petState.pose.skeleton.expression == .happy)
+        }
+
+        // 3. Violent rapid X-axis shake (>= 6 reversals within 0.5s) triggers dizzy cleanly
+        for includeMouseEvents in [false, true] {
+            var dizzyState = MotionState(
+                initialMouseLocation: CGPoint(x: 400, y: 400),
+                configuration: defaultConfig,
+                blinkIntervalGenerator: { $0.lowerBound }
+            )
+            var shakeMouse = CGPoint(x: 400, y: 400)
+            for dx in [70.0, -70.0, 70.0, -70.0, 70.0, -70.0, 70.0] {
+                for _ in 0..<2 { // 0.032s per 70pt stroke -> ~2187 pt/s, 6 reversals in ~0.22s
+                    shakeMouse.x += dx / 2.0
+                    dizzyState.stepActive(
+                        mouseLocation: shakeMouse,
+                        deltaTime: 0.016,
+                        events: includeMouseEvents ? [.mouseMoved] : []
+                    )
+                }
+            }
+            #expect(dizzyState.behaviorState == .dizzy)
+            #expect(dizzyState.pose.skeleton.expression == .dizzy)
+        }
+    }
+
+    @Test("Analytical critically damped spring is 60Hz/120Hz consistent, overshoot-free, sleeps cleanly, and switches feel smoothly")
+    func criticallyDampedSpringFollowConsistencyAndSleep() {
+        let config = MotionConfiguration(
+            followOffset: CGPoint(x: 42, y: -18),
+            followFeelMode: .spring,
+            springAngularFrequency: 11.5,
+            dragPounceSpringOmega: 13.5,
+            springVelocityConvergenceEpsilon: 3.0,
+            restingDelay: 0.45,
+            sitDelay: 1.0,
+            waitThinkingDelay: 1.8,
+            lieDownDelay: 3.0,
+            lieDownTransitionDuration: 0.55,
+            blinkIntervalRange: 20.0...20.0
+        )
+        #expect(config.followFeelMode == .spring)
+
+        // 1. 60Hz vs 120Hz frame-rate independence
+        let start = CGPoint(x: 100, y: 100)
+        let destination = CGPoint(x: 680, y: 440)
+        var sixtyHz = MotionState(initialMouseLocation: start, configuration: config, blinkIntervalGenerator: { $0.lowerBound })
+        var oneTwentyHz = MotionState(initialMouseLocation: start, configuration: config, blinkIntervalGenerator: { $0.lowerBound })
+
+        for _ in 0..<18 {
+            sixtyHz.stepActive(mouseLocation: destination, deltaTime: 1.0 / 60.0)
+        }
+        for _ in 0..<36 {
+            oneTwentyHz.stepActive(mouseLocation: destination, deltaTime: 1.0 / 120.0)
+        }
+        #expect(abs(sixtyHz.pose.position.x - oneTwentyHz.pose.position.x) < 0.005)
+        #expect(abs(sixtyHz.pose.position.y - oneTwentyHz.pose.position.y) < 0.005)
+
+        // 2. Large multi-screen negative coordinates: zero overshoot beyond target & zero NaN
+        let negStart = CGPoint(x: -2560, y: -1440)
+        let negEnd = CGPoint(x: -900, y: -400)
+        var negSpring = MotionState(initialMouseLocation: negStart, configuration: config, blinkIntervalGenerator: { $0.lowerBound })
+        let expectedNegTarget = MotionState.targetPosition(for: negEnd, offset: config.followOffset)
+        let startNegPos = negSpring.pose.position
+
+        for _ in 0..<90 {
+            let pose = negSpring.stepActive(mouseLocation: negEnd, deltaTime: 1.0 / 60.0)
+            #expect(pose.position.x.isFinite && pose.position.y.isFinite)
+            #expect(pose.position.x >= startNegPos.x - 0.001 && pose.position.x <= expectedNegTarget.x + 0.001)
+            #expect(pose.position.y >= startNegPos.y - 0.001 && pose.position.y <= expectedNegTarget.y + 0.001)
+        }
+        #expect(negSpring.pose.position == expectedNegTarget)
+        #expect(negSpring.followVelocity == .zero)
+
+        // 3. Clean snap convergence allows full sit -> waitThinking -> lieDown -> sleep & Tier 3 power-saving
+        for _ in 0..<90 {
+            negSpring.stepActive(mouseLocation: negEnd, deltaTime: 0.05)
+        }
+        #expect(negSpring.behaviorState == .sleep)
+        #expect(negSpring.refreshTier == .sleeping)
+
+        // 4. Smooth mode switch between .spring and .exponential with zero position jump
+        var switchState = MotionState(initialMouseLocation: start, configuration: config, blinkIntervalGenerator: { $0.lowerBound })
+        for _ in 0..<10 {
+            switchState.stepActive(mouseLocation: destination, deltaTime: 1.0 / 60.0)
+        }
+        let posBeforeSwitch = switchState.pose.position
+        switchState.setFollowFeelMode(.exponential)
+        #expect(switchState.followFeelMode == .exponential)
+        let poseRightAfter = switchState.stepActive(mouseLocation: destination, deltaTime: 0.0)
+        #expect(poseRightAfter.position == posBeforeSwitch)
+
+        // Switch back to .spring mid-flight and verify convergence
+        switchState.stepActive(mouseLocation: destination, deltaTime: 1.0 / 60.0)
+        let posBeforeSpringReturn = switchState.pose.position
+        switchState.setFollowFeelMode(.spring)
+        #expect(switchState.followFeelMode == .spring)
+        let poseReturnZeroDt = switchState.stepActive(mouseLocation: destination, deltaTime: 0.0)
+        #expect(poseReturnZeroDt.position == posBeforeSpringReturn)
+        for _ in 0..<90 {
+            switchState.stepActive(mouseLocation: destination, deltaTime: 1.0 / 60.0)
+        }
+        let expectedDest = MotionState.targetPosition(for: destination, offset: config.followOffset)
+        #expect(switchState.pose.position == expectedDest)
+    }
+
+    @Test("DragYarnGeometry computes valid QuadCurve, avoids cursor hotspot, clamps inside 320x320 safe inset, and fades out smoothly")
+    func dragYarnGeometryAndFadeLifecycle() {
+        var mouse = CGPoint(x: 400, y: 400)
+        let config = MotionConfiguration(
+            dragYarnFadeDuration: 0.25,
+            restingDelay: 0.30,
+            sitDelay: 0.80,
+            waitThinkingDelay: 1.40,
+            lieDownDelay: 2.20,
+            lieDownTransitionDuration: 0.50,
+            blinkIntervalRange: 20.0...20.0,
+            dragPounceThreshold: 10.0,
+            dragPounceTimeout: 0.35
+        )
+        var state = MotionState(
+            initialMouseLocation: mouse,
+            configuration: config,
+            blinkIntervalGenerator: { $0.lowerBound }
+        )
+
+        // 1. Enter real dragPounce -> yarn alpha becomes 1.0
+        mouse.x -= 60.0
+        let dragPose = state.stepActive(
+            mouseLocation: mouse,
+            deltaTime: 0.016,
+            events: [.leftClick, .mouseDragged(deltaX: -60.0, deltaY: 0.0)]
+        )
+        #expect(dragPose.skeleton.behaviorState == .dragPounce)
+        #expect(dragPose.dragYarn.alpha == 1.0)
+        #expect(!dragPose.dragYarn.isPreview)
+
+        // Hotspot avoidance check (when cursor is comfortably inside panel bounds)
+        let normalYarnState = DragYarnState(
+            alpha: 1.0,
+            isPreview: false,
+            targetOffsetFromCat: CGPoint(x: -75.0, y: 20.0),
+            dragVelocity: CGPoint(x: -180.0, y: 30.0),
+            time: 0.4
+        )
+        let panelSize = CGSize(width: 320, height: 320)
+        let normalGeo = DragYarnGeometry.compute(
+            skeleton: dragPose.skeleton,
+            yarnState: normalYarnState,
+            scale: CatSizePreset.medium.scaleFactor,
+            panelSize: panelSize
+        )
+        #expect(normalGeo != nil)
+        if let g = normalGeo {
+            let cursorInPanel = CGPoint(x: 160.0 - 75.0, y: 160.0 + 20.0)
+            let hotspotDist = hypot(g.end.x - cursorInPanel.x, g.end.y - cursorInPanel.y)
+            #expect(hotspotDist >= 13.5 && hotspotDist <= 16.5)
+            #expect(g.start.x.isFinite && g.start.y.isFinite)
+            #expect(g.control.x.isFinite && g.control.y.isFinite)
+            #expect(g.end.x.isFinite && g.end.y.isFinite)
+            #expect(g.safeBounds.contains(g.end))
+            #expect(g.safeBounds.contains(g.control))
+        }
+
+        // 2. Extreme drag offset clamps strictly inside 320x320 insetBy(16, 16)
+        let extremeYarnState = DragYarnState(
+            alpha: 1.0,
+            isPreview: false,
+            targetOffsetFromCat: CGPoint(x: 900.0, y: -800.0),
+            dragVelocity: CGPoint(x: 2400.0, y: -1500.0),
+            time: 1.2
+        )
+        let extremeGeo = DragYarnGeometry.compute(
+            skeleton: dragPose.skeleton,
+            yarnState: extremeYarnState,
+            scale: CatSizePreset.large.scaleFactor,
+            panelSize: panelSize
+        )
+        #expect(extremeGeo != nil)
+        if let g = extremeGeo {
+            let safeInsetRect = CGRect(x: 16, y: 16, width: 288, height: 288)
+            #expect(g.start.x >= safeInsetRect.minX && g.start.x <= safeInsetRect.maxX)
+            #expect(g.start.y >= safeInsetRect.minY && g.start.y <= safeInsetRect.maxY)
+            #expect(g.control.x >= safeInsetRect.minX && g.control.x <= safeInsetRect.maxX)
+            #expect(g.control.y >= safeInsetRect.minY && g.control.y <= safeInsetRect.maxY)
+            #expect(g.end.x >= safeInsetRect.minX && g.end.x <= safeInsetRect.maxX)
+            #expect(g.end.y >= safeInsetRect.minY && g.end.y <= safeInsetRect.maxY)
+        }
+
+        // 3. Menu preview mode (.dragPounce) generates virtual yarn ~55-70pt ahead of paws within safeBounds
+        state.setPreviewAction(.dragPounce)
+        let previewPose = state.stepActive(mouseLocation: mouse, deltaTime: 0.03)
+        #expect(previewPose.dragYarn.alpha == 1.0)
+        #expect(previewPose.dragYarn.isPreview)
+        let previewGeo = DragYarnGeometry.compute(
+            skeleton: previewPose.skeleton,
+            yarnState: previewPose.dragYarn,
+            scale: CatSizePreset.medium.scaleFactor,
+            panelSize: panelSize
+        )
+        #expect(previewGeo != nil)
+        if let g = previewGeo {
+            let dist = hypot(g.end.x - g.start.x, g.end.y - g.start.y)
+            #expect(dist >= 50.0 && dist <= 75.0)
+            #expect(g.safeBounds.contains(g.end))
+        }
+
+        // 4. Release / exit dragPounce fades yarn smoothly over ~0.25s and lets power-saving resume
+        state.setPreviewAction(nil)
+        let midFadePose = state.stepActive(mouseLocation: mouse, deltaTime: 0.10)
+        #expect(abs(midFadePose.dragYarn.alpha - 0.60) < 0.05)
+        #expect(state.refreshTier == .active)
+
+        var endFadePose = midFadePose
+        for _ in 0..<4 {
+            endFadePose = state.stepActive(mouseLocation: mouse, deltaTime: 0.05)
+        }
+        #expect(endFadePose.dragYarn.alpha == 0.0)
+        #expect(DragYarnGeometry.compute(skeleton: endFadePose.skeleton, yarnState: endFadePose.dragYarn, scale: 1.55) == nil)
+    }
 }

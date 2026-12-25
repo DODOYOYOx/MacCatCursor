@@ -87,6 +87,28 @@ struct MacCatCursorApp: App {
                 }
             }
 
+            Menu("跟随手感") {
+                ForEach(FollowFeelMode.allCases) { mode in
+                    Button {
+                        controller.selectFollowFeel(mode)
+                    } label: {
+                        if controller.followFeelMode == mode {
+                            Label(mode.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(mode.displayName)
+                        }
+                    }
+                }
+            }
+
+            Toggle(
+                "显示骨骼（Show bones）",
+                isOn: Binding(
+                    get: { controller.showBones },
+                    set: { controller.setShowBones($0) }
+                )
+            )
+
             Divider()
 
             Button("退出 MacCatCursor") {

@@ -12,15 +12,18 @@ final class AppController {
     private enum DefaultsKey {
         static let palette = "MacCatCursor.paletteID"
         static let sizePreset = "MacCatCursor.sizePreset"
+        static let followFeel = "MacCatCursor.followFeelMode"
     }
 
     private(set) var isPaused = false
     private(set) var isVisible = true
+    private(set) var showBones = false
     private(set) var refreshTier: RefreshTier = .active
     private(set) var interactionMode: GlobalInteractionMode = .basicFollow
     private(set) var previewAction: ActionPreviewKind?
     private(set) var selectedPalette: CatPaletteID
     private(set) var selectedSize: CatSizePreset
+    private(set) var followFeelMode: FollowFeelMode
 
     private let overlayManager: OverlayPanelManager
     private var hasStarted = false
@@ -29,10 +32,16 @@ final class AppController {
         let defaults = UserDefaults.standard
         let savedPalette = defaults.string(forKey: DefaultsKey.palette).flatMap(CatPaletteID.init(rawValue:)) ?? .obsidian
         let savedSize = defaults.string(forKey: DefaultsKey.sizePreset).flatMap(CatSizePreset.init(rawValue:)) ?? .medium
+        let savedFollowFeel = defaults.string(forKey: DefaultsKey.followFeel).flatMap(FollowFeelMode.init(rawValue:)) ?? .spring
 
         self.selectedPalette = savedPalette
         self.selectedSize = savedSize
-        self.overlayManager = OverlayPanelManager(palette: savedPalette, sizePreset: savedSize)
+        self.followFeelMode = savedFollowFeel
+        self.overlayManager = OverlayPanelManager(
+            palette: savedPalette,
+            sizePreset: savedSize,
+            followFeelMode: savedFollowFeel
+        )
 
         self.overlayManager.onRefreshTierChange = { [weak self] tier in
             self?.refreshTier = tier
@@ -106,6 +115,21 @@ final class AppController {
         selectedSize = size
         UserDefaults.standard.set(size.rawValue, forKey: DefaultsKey.sizePreset)
         overlayManager.updateAppearance(palette: selectedPalette, size: selectedSize)
+    }
+
+    func selectFollowFeel(_ mode: FollowFeelMode) {
+        followFeelMode = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: DefaultsKey.followFeel)
+        overlayManager.setFollowFeelMode(mode)
+    }
+
+    func setShowBones(_ enabled: Bool) {
+        showBones = enabled
+        overlayManager.setShowBones(enabled)
+    }
+
+    func toggleShowBones() {
+        setShowBones(!showBones)
     }
 
     func requestInputMonitoringPermission() {

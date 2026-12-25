@@ -68,6 +68,23 @@ public enum ActionPreviewKind: String, CaseIterable, Identifiable, Sendable, Equ
     }
 }
 
+/// Cursor following feel preset selectable from the menu bar.
+public enum FollowFeelMode: String, CaseIterable, Identifiable, Sendable, Equatable {
+    case spring
+    case exponential
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .spring:
+            return "柔和弹簧（默认）"
+        case .exponential:
+            return "轻量指数"
+        }
+    }
+}
+
 /// Reason why the state machine transitioned out of low-power sleep/resting mode.
 public enum WakeReason: String, Sendable, Equatable {
     case mouseMoved
@@ -91,7 +108,12 @@ public struct SleepPollResult: Sendable, Equatable {
 /// click queue, scroll roll, gesture recognition, and 3-tier power saving.
 public struct MotionConfiguration: Sendable, Equatable {
     public var followOffset: CGPoint
+    public var followFeelMode: FollowFeelMode
     public var followRate: Double
+    public var springAngularFrequency: Double
+    public var dragPounceSpringOmega: Double
+    public var springVelocityConvergenceEpsilon: Double
+    public var dragYarnFadeDuration: TimeInterval
     public var yawFollowRate: Double
     public var headYawFollowRate: Double
     public var neckYawFollowRate: Double
@@ -136,6 +158,9 @@ public struct MotionConfiguration: Sendable, Equatable {
     public var scrollRollThreshold: Double
     public var scrollDecayRate: Double
 
+    // X-axis Zero-Crossing Rate (ZCR) gesture detection
+    public var xDeadzoneSpeed: Double
+    public var minHorizontalReversalDistance: Double
     public var petProximityRadius: Double
     public var petReversalWindow: TimeInterval
     public var petRequiredReversals: Int
@@ -145,11 +170,17 @@ public struct MotionConfiguration: Sendable, Equatable {
     public var dizzyReversalWindow: TimeInterval
     public var dizzyRequiredReversals: Int
     public var dizzyMinSpeed: Double
+    public var dizzyMinHorizontalTravel: Double
     public var dizzyCooldown: TimeInterval
 
     public init(
         followOffset: CGPoint = CGPoint(x: 42, y: -18),
+        followFeelMode: FollowFeelMode = .spring,
         followRate: Double = 14.0,
+        springAngularFrequency: Double = 11.5,
+        dragPounceSpringOmega: Double = 13.5,
+        springVelocityConvergenceEpsilon: Double = 3.0,
+        dragYarnFadeDuration: TimeInterval = 0.25,
         yawFollowRate: Double = 11.0,
         headYawFollowRate: Double = 22.0,
         neckYawFollowRate: Double = 25.0,
@@ -184,18 +215,26 @@ public struct MotionConfiguration: Sendable, Equatable {
         dragPounceTimeout: TimeInterval = 0.35,
         scrollRollThreshold: Double = 42.0,
         scrollDecayRate: Double = 4.5,
+        xDeadzoneSpeed: Double = 60.0,
+        minHorizontalReversalDistance: Double = 14.0,
         petProximityRadius: Double = 150.0,
-        petReversalWindow: TimeInterval = 0.90,
+        petReversalWindow: TimeInterval = 0.50,
         petRequiredReversals: Int = 3,
         petSpeedRange: ClosedRange<Double> = 55.0...760.0,
         petCooldown: TimeInterval = 1.8,
-        dizzyReversalWindow: TimeInterval = 0.75,
-        dizzyRequiredReversals: Int = 4,
+        dizzyReversalWindow: TimeInterval = 0.50,
+        dizzyRequiredReversals: Int = 6,
         dizzyMinSpeed: Double = 850.0,
+        dizzyMinHorizontalTravel: Double = 120.0,
         dizzyCooldown: TimeInterval = 2.4
     ) {
         self.followOffset = followOffset
+        self.followFeelMode = followFeelMode
         self.followRate = followRate
+        self.springAngularFrequency = springAngularFrequency
+        self.dragPounceSpringOmega = dragPounceSpringOmega
+        self.springVelocityConvergenceEpsilon = springVelocityConvergenceEpsilon
+        self.dragYarnFadeDuration = dragYarnFadeDuration
         self.yawFollowRate = yawFollowRate
         self.headYawFollowRate = headYawFollowRate
         self.neckYawFollowRate = neckYawFollowRate
@@ -230,6 +269,8 @@ public struct MotionConfiguration: Sendable, Equatable {
         self.dragPounceTimeout = dragPounceTimeout
         self.scrollRollThreshold = scrollRollThreshold
         self.scrollDecayRate = scrollDecayRate
+        self.xDeadzoneSpeed = xDeadzoneSpeed
+        self.minHorizontalReversalDistance = minHorizontalReversalDistance
         self.petProximityRadius = petProximityRadius
         self.petReversalWindow = petReversalWindow
         self.petRequiredReversals = petRequiredReversals
@@ -238,20 +279,28 @@ public struct MotionConfiguration: Sendable, Equatable {
         self.dizzyReversalWindow = dizzyReversalWindow
         self.dizzyRequiredReversals = dizzyRequiredReversals
         self.dizzyMinSpeed = dizzyMinSpeed
+        self.dizzyMinHorizontalTravel = dizzyMinHorizontalTravel
         self.dizzyCooldown = dizzyCooldown
     }
 }
 
-/// Complete frame output combining screen-space cat position, 3D skeleton pose, and active particles.
+/// Complete frame output combining screen-space cat position, 3D skeleton pose, active particles, and drag yarn.
 public struct CatPose: Sendable, Equatable {
     public var position: CGPoint
     public var skeleton: CatSkeletonPose
     public var particles: [CatParticle]
+    public var dragYarn: DragYarnState
 
-    public init(position: CGPoint, skeleton: CatSkeletonPose, particles: [CatParticle] = []) {
+    public init(
+        position: CGPoint,
+        skeleton: CatSkeletonPose,
+        particles: [CatParticle] = [],
+        dragYarn: DragYarnState = .hidden
+    ) {
         self.position = position
         self.skeleton = skeleton
         self.particles = particles
+        self.dragYarn = dragYarn
     }
 }
 
@@ -293,6 +342,7 @@ public struct MotionState: Sendable {
     private struct ReversalSample: Sendable {
         var timestamp: TimeInterval
         var speed: Double
+        var horizontalDistance: Double
         var distanceToCat: Double
     }
 
@@ -300,6 +350,7 @@ public struct MotionState: Sendable {
     public private(set) var pose: CatPose
     public private(set) var behaviorState: CatBehaviorState
     public private(set) var refreshTier: RefreshTier
+    public private(set) var followFeelMode: FollowFeelMode
     public private(set) var lastMouseLocation: CGPoint
     public private(set) var stationaryDuration: TimeInterval
     public private(set) var timeUntilNextBlink: TimeInterval
@@ -309,6 +360,7 @@ public struct MotionState: Sendable {
     public private(set) var smoothedSpeed: Double = 0
     public private(set) var scrollAccumulator: Double = 0
     public private(set) var isDragPounceActive: Bool = false
+    public private(set) var followVelocity: CGPoint = .zero
     public var queuedActionCount: Int { actionQueue.count }
 
     public var isBlinking: Bool { blinkElapsed != nil }
@@ -371,16 +423,23 @@ public struct MotionState: Sendable {
     private var petCooldown: TimeInterval = 0
     private var dizzyCooldown: TimeInterval = 0
 
-    // Drag-pounce tracking
+    // Drag-pounce & drag-yarn tracking
     private var isDragTracking: Bool = false
     private var dragAccumulatedDistance: Double = 0
     private var dragIdleElapsed: TimeInterval = 0
     private var dragEventThisStep: Bool = false
+    private var dragYarnAlpha: Double = 0.0
+    private var dragYarnTime: TimeInterval = 0.0
+    private var dragYarnWasPreview: Bool = false
+    private var lastDragTargetMouse: CGPoint
 
-    // Gesture oscillation tracking
-    private var gestureLastDirection: CGPoint?
-    private var gestureSegmentDisplacement: CGPoint = .zero
-    private var gestureSegmentDuration: TimeInterval = 0
+    // X-axis Zero-Crossing Rate (ZCR) gesture oscillation tracking
+    private var xConfirmedDirection: Int = 0
+    private var xCurrentStrokeDx: Double = 0
+    private var xCurrentStrokeDuration: TimeInterval = 0
+    private var xReverseCandidateDx: Double = 0
+    private var xReverseCandidateDuration: TimeInterval = 0
+    private var xQuietDuration: TimeInterval = 0
     private var reversalSamples: [ReversalSample] = []
 
     // Particles
@@ -402,7 +461,9 @@ public struct MotionState: Sendable {
     ) {
         self.configuration = configuration
         self.blinkIntervalGenerator = blinkIntervalGenerator
+        self.followFeelMode = configuration.followFeelMode
         self.lastMouseLocation = initialMouseLocation
+        self.lastDragTargetMouse = initialMouseLocation
 
         let initialPos = Self.targetPosition(for: initialMouseLocation, offset: configuration.followOffset)
         self.position = initialPos
@@ -478,6 +539,7 @@ public struct MotionState: Sendable {
         lastMouseLocation = safeMouse
         let target = Self.targetPosition(for: safeMouse, offset: configuration.followOffset)
         position = target
+        followVelocity = .zero
         smoothedSpeed = 0
         locomotionMode = .idle
         stationaryDuration = 0
@@ -488,14 +550,16 @@ public struct MotionState: Sendable {
         actionQueue.removeAll(keepingCapacity: true)
         particles.removeAll(keepingCapacity: true)
         reversalSamples.removeAll(keepingCapacity: true)
-        gestureLastDirection = nil
-        gestureSegmentDisplacement = .zero
-        gestureSegmentDuration = 0
+        resetXGestureTracking()
         isDragTracking = false
         dragAccumulatedDistance = 0
         isDragPounceActive = false
         dragIdleElapsed = 0
         dragEventThisStep = false
+        dragYarnAlpha = 0.0
+        dragYarnTime = 0.0
+        dragYarnWasPreview = false
+        lastDragTargetMouse = safeMouse
         chestYaw = pelvisYaw
         neckYaw = pelvisYaw
         headYaw = Self.angleToward(from: position, to: safeMouse, fallback: pelvisYaw)
@@ -542,8 +606,17 @@ public struct MotionState: Sendable {
         refreshTier = .active
     }
 
+    /// Switches the cursor-following feel mode at runtime while preserving position without jumping.
+    public mutating func setFollowFeelMode(_ mode: FollowFeelMode) {
+        followFeelMode = mode
+        if !followVelocity.x.isFinite || !followVelocity.y.isFinite {
+            followVelocity = .zero
+        }
+    }
+
     /// Starts or stops a menu-bar action preview.
     public mutating func setPreviewAction(_ preview: ActionPreviewKind?) {
+        let wasDragPouncePreview = (previewAction == .dragPounce)
         previewAction = preview
         previewElapsed = 0
         previewLoopCooldown = 0
@@ -560,6 +633,14 @@ public struct MotionState: Sendable {
         refreshTier = .active
 
         if let preview {
+            if preview == .dragPounce {
+                dragYarnAlpha = 1.0
+                dragYarnTime = 0.0
+                dragYarnWasPreview = true
+            } else {
+                dragYarnAlpha = 0.0
+                dragYarnWasPreview = false
+            }
             previewAnchorPosition = position
             switch preview {
             case .pawLeft:
@@ -610,6 +691,11 @@ public struct MotionState: Sendable {
         } else {
             previewAnchorPosition = nil
             bodyRoll = 0
+            followVelocity = .zero
+            if !wasDragPouncePreview {
+                dragYarnAlpha = 0.0
+                dragYarnWasPreview = false
+            }
         }
     }
 
@@ -761,19 +847,59 @@ public struct MotionState: Sendable {
             wakeFromStationaryIfNeeded(allowWakeUpTransition: !isDragPounceActive && actionQueue.isEmpty && activeAction == nil)
         }
 
-        // Follow cursor smoothly
+        // Follow cursor smoothly (analytical critically damped spring or lightweight exponential)
         let prevPosition = position
         let target = Self.targetPosition(for: safeMouse, offset: configuration.followOffset)
-        let dx = target.x - position.x
-        let dy = target.y - position.y
-        let posAlpha = dt > 0 ? (1.0 - exp(-configuration.followRate * dt)) : 0.0
-        let stepX = dx * posAlpha
-        let stepY = dy * posAlpha
-        position.x += stepX
-        position.y += stepY
+        if dt > 0 {
+            switch followFeelMode {
+            case .spring:
+                let rawOmega = isDragPounceActive
+                    ? configuration.dragPounceSpringOmega
+                    : configuration.springAngularFrequency
+                let omega = (rawOmega.isFinite && rawOmega > 0.1) ? rawOmega : 11.5
+                let x0 = (position.x - target.x).isFinite ? (position.x - target.x) : 0.0
+                let y0 = (position.y - target.y).isFinite ? (position.y - target.y) : 0.0
+                let vx0 = followVelocity.x.isFinite ? followVelocity.x : 0.0
+                let vy0 = followVelocity.y.isFinite ? followVelocity.y : 0.0
+
+                let expTerm = exp(-omega * dt)
+                let c1x = x0
+                let c2x = vx0 + omega * x0
+                let newX = (c1x + c2x * dt) * expTerm
+                let newVx = (c2x - omega * (c1x + c2x * dt)) * expTerm
+
+                let c1y = y0
+                let c2y = vy0 + omega * y0
+                let newY = (c1y + c2y * dt) * expTerm
+                let newVy = (c2y - omega * (c1y + c2y * dt)) * expTerm
+
+                let candidatePos = CGPoint(x: target.x + newX, y: target.y + newY)
+                let candidateDist = hypot(target.x - candidatePos.x, target.y - candidatePos.y)
+                let candidateSpeed = hypot(newVx, newVy)
+
+                if candidateDist < configuration.positionConvergenceEpsilon
+                    && candidateSpeed < configuration.springVelocityConvergenceEpsilon {
+                    position = target
+                    followVelocity = .zero
+                } else {
+                    position = candidatePos
+                    followVelocity = CGPoint(x: newVx, y: newVy)
+                }
+
+            case .exponential:
+                let dx = target.x - position.x
+                let dy = target.y - position.y
+                let posAlpha = 1.0 - exp(-configuration.followRate * dt)
+                let stepX = dx * posAlpha
+                let stepY = dy * posAlpha
+                position.x += stepX
+                position.y += stepY
+                followVelocity = CGPoint(x: stepX / dt, y: stepY / dt)
+            }
+        }
 
         let remainingDistance = hypot(target.x - position.x, target.y - position.y)
-        let instSpeed = dt > 0 ? hypot(stepX, stepY) / dt : 0.0
+        let instSpeed = dt > 0 ? hypot(position.x - prevPosition.x, position.y - prevPosition.y) / dt : 0.0
         let speedAlpha = dt > 0 ? (1.0 - exp(-14.0 * dt)) : 1.0
         previousSmoothedSpeed = smoothedSpeed
         smoothedSpeed += (instSpeed - smoothedSpeed) * speedAlpha
@@ -852,8 +978,8 @@ public struct MotionState: Sendable {
         )
 
         // Three-tier dynamic refresh mode:
-        // Never sleep or drop to resting while an action, dragPounce, or blink is playing!
-        if activeAction != nil || isDragPounceActive || isBlinking || mouseMoved || !isConverged || locomotionMode != .idle {
+        // Never sleep or drop to resting while an action, dragPounce, dragYarn fade, or blink is playing!
+        if activeAction != nil || isDragPounceActive || dragYarnAlpha > 0 || isBlinking || mouseMoved || !isConverged || locomotionMode != .idle {
             refreshTier = .active
         } else if behaviorState == .sleep {
             refreshTier = .sleeping
@@ -1568,6 +1694,23 @@ public struct MotionState: Sendable {
         emitPeriodicParticles(deltaTime: dt)
         updateParticles(deltaTime: dt)
 
+        // Advance drag yarn visibility & smooth 0.25s release fade-out
+        if behaviorState == .dragPounce {
+            dragYarnAlpha = 1.0
+            dragYarnTime += dt
+            dragYarnWasPreview = (previewAction == .dragPounce)
+            if !dragYarnWasPreview {
+                lastDragTargetMouse = mouseLocation
+            }
+        } else if dragYarnAlpha > 0 {
+            dragYarnTime += dt
+            let fadeDur = max(0.05, configuration.dragYarnFadeDuration)
+            dragYarnAlpha = max(0.0, dragYarnAlpha - dt / fadeDur)
+            if dragYarnAlpha == 0 {
+                dragYarnWasPreview = false
+            }
+        }
+
         rebuildPose(mouseLocation: mouseLocation, deltaTime: dt)
     }
 
@@ -1642,7 +1785,24 @@ public struct MotionState: Sendable {
             tailRadii: tailSimulation.radii
         )
 
-        pose = CatPose(position: position, skeleton: skeleton, particles: particles)
+        let dragYarnOffset = CGPoint(
+            x: lastDragTargetMouse.x - position.x,
+            y: lastDragTargetMouse.y - position.y
+        )
+        let dragYarnState = DragYarnState(
+            alpha: dragYarnAlpha,
+            isPreview: dragYarnWasPreview,
+            targetOffsetFromCat: dragYarnOffset,
+            dragVelocity: followVelocity,
+            time: dragYarnTime
+        )
+
+        pose = CatPose(
+            position: position,
+            skeleton: skeleton,
+            particles: particles,
+            dragYarn: dragYarnState
+        )
         _ = dt
     }
 
@@ -1692,56 +1852,91 @@ public struct MotionState: Sendable {
         }
     }
 
+    private mutating func resetXGestureTracking() {
+        xConfirmedDirection = 0
+        xCurrentStrokeDx = 0
+        xCurrentStrokeDuration = 0
+        xReverseCandidateDx = 0
+        xReverseCandidateDuration = 0
+        xQuietDuration = 0
+    }
+
     private mutating func processBackAndForthGesture(
         mouseDelta: CGPoint,
         mouseLocation: CGPoint,
         deltaTime dt: TimeInterval
     ) {
-        let stepDist = hypot(mouseDelta.x, mouseDelta.y)
         let maxWindow = max(configuration.petReversalWindow, configuration.dizzyReversalWindow)
-
         reversalSamples.removeAll { elapsedTime - $0.timestamp > maxWindow }
 
-        guard stepDist > configuration.movementDetectionEpsilon else {
-            gestureSegmentDuration += dt
-            if gestureSegmentDuration > 0.25 {
-                gestureSegmentDisplacement = .zero
-                gestureSegmentDuration = 0
-                gestureLastDirection = nil
+        guard dt > 1e-6 else { return }
+        let dx = mouseDelta.x.isFinite ? mouseDelta.x : 0.0
+        let vx = dx / dt
+        let absVx = abs(vx)
+
+        // Filter out micro-tremors & slow drift below X-axis deadzone
+        guard absVx >= configuration.xDeadzoneSpeed else {
+            xQuietDuration += dt
+            if xQuietDuration > 0.18 {
+                xConfirmedDirection = 0
+                xCurrentStrokeDx = 0
+                xCurrentStrokeDuration = 0
+                xReverseCandidateDx = 0
+                xReverseCandidateDuration = 0
             }
             return
         }
 
-        let stepDir = CGPoint(x: mouseDelta.x / stepDist, y: mouseDelta.y / stepDist)
-        let prevSegDist = hypot(gestureSegmentDisplacement.x, gestureSegmentDisplacement.y)
+        xQuietDuration = 0
+        let sign = vx > 0 ? 1 : -1
+        let minDisp = max(4.0, configuration.minHorizontalReversalDistance)
 
-        if let prevDir = gestureLastDirection {
-            let dot = prevDir.x * stepDir.x + prevDir.y * stepDir.y
-            if dot < -0.35 && prevSegDist >= 6.0 {
-                let speed = gestureSegmentDuration > 0.001 ? (prevSegDist / gestureSegmentDuration) : 0.0
-                let distToCat = hypot(mouseLocation.x - position.x, mouseLocation.y - position.y)
-                reversalSamples.append(
-                    ReversalSample(timestamp: elapsedTime, speed: speed, distanceToCat: distToCat)
-                )
-                gestureLastDirection = stepDir
-                gestureSegmentDisplacement = mouseDelta
-                gestureSegmentDuration = dt
-
-                evaluateGestureTriggers()
-                return
+        if xConfirmedDirection == 0 {
+            if xCurrentStrokeDx == 0 || (dx * xCurrentStrokeDx >= 0) {
+                xCurrentStrokeDx += dx
+                xCurrentStrokeDuration += dt
+            } else {
+                xCurrentStrokeDx = dx
+                xCurrentStrokeDuration = dt
             }
+            if abs(xCurrentStrokeDx) >= minDisp {
+                xConfirmedDirection = xCurrentStrokeDx > 0 ? 1 : -1
+            }
+            return
         }
 
-        gestureSegmentDisplacement.x += mouseDelta.x
-        gestureSegmentDisplacement.y += mouseDelta.y
-        gestureSegmentDuration += dt
+        if sign == xConfirmedDirection {
+            xCurrentStrokeDx += dx
+            xCurrentStrokeDuration += dt
+            xReverseCandidateDx = 0
+            xReverseCandidateDuration = 0
+        } else {
+            xReverseCandidateDx += dx
+            xReverseCandidateDuration += dt
 
-        let segDist = hypot(gestureSegmentDisplacement.x, gestureSegmentDisplacement.y)
-        if gestureLastDirection == nil && segDist >= 6.0 {
-            gestureLastDirection = CGPoint(
-                x: gestureSegmentDisplacement.x / segDist,
-                y: gestureSegmentDisplacement.y / segDist
-            )
+            if abs(xReverseCandidateDx) >= minDisp {
+                let completedDist = abs(xCurrentStrokeDx)
+                let strokeSpeed = xCurrentStrokeDuration > 0.001
+                    ? (completedDist / xCurrentStrokeDuration)
+                    : absVx
+                let distToCat = hypot(mouseLocation.x - position.x, mouseLocation.y - position.y)
+                reversalSamples.append(
+                    ReversalSample(
+                        timestamp: elapsedTime,
+                        speed: strokeSpeed,
+                        horizontalDistance: completedDist,
+                        distanceToCat: distToCat
+                    )
+                )
+
+                xConfirmedDirection = sign
+                xCurrentStrokeDx = xReverseCandidateDx
+                xCurrentStrokeDuration = xReverseCandidateDuration
+                xReverseCandidateDx = 0
+                xReverseCandidateDuration = 0
+
+                evaluateGestureTriggers()
+            }
         }
     }
 
@@ -1752,7 +1947,9 @@ public struct MotionState: Sendable {
         if recentDizzy.count >= configuration.dizzyRequiredReversals && dizzyCooldown <= 0 {
             let peakSpeed = recentDizzy.map(\.speed).max() ?? 0
             let avgSpeed = recentDizzy.map(\.speed).reduce(0, +) / Double(recentDizzy.count)
-            if peakSpeed >= configuration.dizzyMinSpeed || avgSpeed >= configuration.dizzyMinSpeed * 0.85 {
+            let totalHorizontalTravel = recentDizzy.map(\.horizontalDistance).reduce(0, +)
+            if (peakSpeed >= configuration.dizzyMinSpeed || avgSpeed >= configuration.dizzyMinSpeed * 0.85)
+                && totalHorizontalTravel >= configuration.dizzyMinHorizontalTravel {
                 dizzyCooldown = configuration.dizzyCooldown
                 petCooldown = configuration.petCooldown
                 reversalSamples.removeAll(keepingCapacity: true)
@@ -1773,7 +1970,10 @@ public struct MotionState: Sendable {
         let recentPet = reversalSamples.filter {
             elapsedTime - $0.timestamp <= configuration.petReversalWindow
         }
-        if recentPet.count >= configuration.petRequiredReversals && petCooldown <= 0 && activeAction == nil {
+        if recentPet.count >= configuration.petRequiredReversals
+            && recentPet.count < max(configuration.petRequiredReversals + 1, configuration.dizzyRequiredReversals)
+            && petCooldown <= 0
+            && activeAction == nil {
             let closeCount = recentPet.filter { $0.distanceToCat <= configuration.petProximityRadius }.count
             let maxSpeed = recentPet.map(\.speed).max() ?? 0
             let avgSpeed = recentPet.map(\.speed).reduce(0, +) / Double(recentPet.count)
