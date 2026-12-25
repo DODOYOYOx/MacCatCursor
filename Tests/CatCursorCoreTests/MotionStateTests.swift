@@ -1915,4 +1915,235 @@ struct MotionStateTests {
         #expect(endFadePose.dragYarn.alpha == 0.0)
         #expect(DragYarnGeometry.compute(skeleton: endFadePose.skeleton, yarnState: endFadePose.dragYarn, scale: 1.55) == nil)
     }
+
+    // MARK: - Screen-Facing Zero Point, Idle Return & Preview Orientations
+
+    @Test("Launch & snap initialize all spine/head yaws to screenFacingYaw and render symmetric #EAB73C gold eyes")
+    func launchAndSnapFaceScreenWithSymmetricGoldEyes() {
+        #expect(abs(MotionState.screenFacingYaw - (-Double.pi / 2.0)) < 1e-9)
+
+        let camFront = Projection3D(elevationRadians: 0.36).cameraDirection
+        var state = MotionState(
+            initialMouseLocation: CGPoint(x: 420, y: 360),
+            blinkIntervalGenerator: { _ in 20.0 }
+        )
+
+        let initSk = state.pose.skeleton
+        #expect(initSk.bodyYaw == MotionState.screenFacingYaw)
+        #expect(initSk.pelvisYaw == MotionState.screenFacingYaw)
+        #expect(initSk.chestYaw == MotionState.screenFacingYaw)
+        #expect(initSk.neckYaw == MotionState.screenFacingYaw)
+        #expect(initSk.headYaw == MotionState.screenFacingYaw)
+        #expect(initSk.headForward.dot(camFront) > 0.7)
+
+        // Render Obsidian frame at launch and verify symmetric #EAB73C gold eye pixels on left & right halves
+        let renderer = EllipsoidZBufferRenderer()
+        let eyeGold = CatPaletteID.obsidian.colors.eyeIris!
+        let renderRes = renderer.render(skeleton: initSk, paletteID: .obsidian, sizePreset: .medium)
+        #expect(renderRes != nil)
+
+        let w = renderer.config.pixelWidth
+        let h = renderer.config.pixelHeight
+        var leftEyeGoldPixels = 0
+        var rightEyeGoldPixels = 0
+        for py in 0..<h {
+            for px in 0..<w {
+                let idx = py * w + px
+                guard renderer.parts[idx] == CatPartID.head.rawValue else { continue }
+                let pix = renderer.pixels[idx]
+                let r = Double((pix >> 16) & 0xFF)
+                let g = Double((pix >> 8) & 0xFF)
+                let b = Double(pix & 0xFF)
+                if abs(r - eyeGold.r * 255.0) < 12.0
+                    && abs(g - eyeGold.g * 255.0) < 12.0
+                    && abs(b - eyeGold.b * 255.0) < 12.0 {
+                    if px < w / 2 {
+                        leftEyeGoldPixels += 1
+                    } else {
+                        rightEyeGoldPixels += 1
+                    }
+                }
+            }
+        }
+        #expect(leftEyeGoldPixels >= 50)
+        #expect(rightEyeGoldPixels >= 50)
+        #expect(abs(leftEyeGoldPixels - rightEyeGoldPixels) <= 6)
+
+        // Walk away horizontally then snap -> must reset all yaws cleanly to screenFacingYaw
+        var movedMouse = CGPoint(x: 420, y: 360)
+        for _ in 0..<25 {
+            movedMouse.x += 5.0
+            state.stepActive(mouseLocation: movedMouse, deltaTime: 1.0 / 60.0)
+        }
+        #expect(abs(AngleMath.shortestAngleDelta(from: MotionState.screenFacingYaw, to: state.pose.skeleton.pelvisYaw)) > 0.5)
+
+        state.snap(to: movedMouse)
+        let snappedSk = state.pose.skeleton
+        #expect(snappedSk.bodyYaw == MotionState.screenFacingYaw)
+        #expect(snappedSk.pelvisYaw == MotionState.screenFacingYaw)
+        #expect(snappedSk.chestYaw == MotionState.screenFacingYaw)
+        #expect(snappedSk.neckYaw == MotionState.screenFacingYaw)
+        #expect(snappedSk.headYaw == MotionState.screenFacingYaw)
+        #expect(snappedSk.headForward.dot(camFront) > 0.7)
+    }
+
+    @Test("Stopping lateral walk smoothly returns head -> chest -> pelvis to screenFacingYaw and enters sit/sleep & power saving")
+    func lateralWalkStopCascadesBackToScreenAndSleeps() {
+        let config = MotionConfiguration(
+            restingDelay: 0.45,
+            sitDelay: 1.0,
+            waitThinkingDelay: 1.8,
+            lieDownDelay: 3.0,
+            lieDownTransitionDuration: 0.55,
+            blinkIntervalRange: 20.0...20.0
+        )
+        var mouse = CGPoint(x: 300, y: 300)
+        var state = MotionState(
+            initialMouseLocation: mouse,
+            configuration: config,
+            blinkIntervalGenerator: { $0.lowerBound }
+        )
+
+        // Walk laterally along +X until body aligns near yaw = 0
+        for _ in 0..<45 {
+            mouse.x += 4.0
+            state.stepActive(mouseLocation: mouse, deltaTime: 1.0 / 60.0)
+        }
+        #expect(state.behaviorState == .walk)
+        #expect(abs(state.pose.skeleton.pelvisYaw) < 0.20)
+
+        // Stop mouse and let spring/velocity settle into idle return
+        var sawCascadeOrdering = false
+        for _ in 0..<35 {
+            let pose = state.stepActive(mouseLocation: mouse, deltaTime: 1.0 / 60.0)
+            let sk = pose.skeleton
+            if state.behaviorState == .idle {
+                let dHead = abs(AngleMath.shortestAngleDelta(from: MotionState.screenFacingYaw, to: sk.headYaw))
+                let dNeck = abs(AngleMath.shortestAngleDelta(from: MotionState.screenFacingYaw, to: sk.neckYaw))
+                let dChest = abs(AngleMath.shortestAngleDelta(from: MotionState.screenFacingYaw, to: sk.chestYaw))
+                let dPelvis = abs(AngleMath.shortestAngleDelta(from: MotionState.screenFacingYaw, to: sk.pelvisYaw))
+                if dPelvis > 0.15 && dHead < dNeck && dNeck < dChest && dChest < dPelvis {
+                    sawCascadeOrdering = true
+                }
+            }
+        }
+        #expect(sawCascadeOrdering)
+
+        // Advance to sit (~1.0s after spring settles)
+        for _ in 0..<40 {
+            state.stepActive(mouseLocation: mouse, deltaTime: 0.03)
+        }
+        #expect(state.behaviorState == .sit)
+        #expect(state.refreshTier == .resting)
+        #expect(abs(AngleMath.shortestAngleDelta(from: MotionState.screenFacingYaw, to: state.pose.skeleton.headYaw)) < 0.02)
+        #expect(abs(AngleMath.shortestAngleDelta(from: MotionState.screenFacingYaw, to: state.pose.skeleton.chestYaw)) < 0.02)
+        #expect(abs(AngleMath.shortestAngleDelta(from: MotionState.screenFacingYaw, to: state.pose.skeleton.pelvisYaw)) < 0.02)
+
+        // Advance to sleep (~3.75s) -> Tier 3 .sleeping while remaining screen-facing
+        for _ in 0..<100 {
+            state.stepActive(mouseLocation: mouse, deltaTime: 0.04)
+        }
+        #expect(state.behaviorState == .sleep)
+        #expect(state.refreshTier == .sleeping)
+        #expect(abs(AngleMath.shortestAngleDelta(from: MotionState.screenFacingYaw, to: state.pose.skeleton.headYaw)) < 0.02)
+        #expect(abs(AngleMath.shortestAngleDelta(from: MotionState.screenFacingYaw, to: state.pose.skeleton.pelvisYaw)) < 0.02)
+    }
+
+    @Test("Interactive meow, pawLeft/Right/Both, sleep, and all non-turning previews face screen (dot > 0.7)")
+    func interactionsSleepAndNonTurningPreviewsFaceScreen() {
+        let camFront = Projection3D(elevationRadians: 0.36).cameraDirection
+        let mouse = CGPoint(x: 400, y: 400)
+        var state = MotionState(
+            initialMouseLocation: mouse,
+            blinkIntervalGenerator: { _ in 20.0 }
+        )
+
+        // 1. Live interactions: meow, pawBoth, pawLeft, pawRight face screen clearly
+        let interactiveEvents: [(CatInputEvent, CatBehaviorState)] = [
+            (.meow, .meow),
+            (.otherClick, .pawBoth),
+            (.leftClick, .pawLeft),
+            (.rightClick, .pawRight)
+        ]
+        for (event, expectedBehavior) in interactiveEvents {
+            state.snap(to: mouse)
+            state.stepActive(mouseLocation: mouse, deltaTime: 0.016, events: [event])
+            #expect(state.behaviorState == expectedBehavior)
+            for _ in 0..<8 {
+                let p = state.stepActive(mouseLocation: mouse, deltaTime: 0.02)
+                #expect(p.skeleton.headForward.dot(camFront) > 0.7)
+            }
+        }
+
+        // 2. Sleep preview faces screen and renders symmetric golden sleepy u-u eye arcs on both halves
+        state.setPreviewAction(.sleep)
+        let sleepPose = state.stepActive(mouseLocation: mouse, deltaTime: 0.03)
+        #expect(sleepPose.skeleton.behaviorState == .sleep)
+        #expect(sleepPose.skeleton.headForward.dot(camFront) > 0.7)
+
+        let renderer = EllipsoidZBufferRenderer()
+        let eyeGold = CatPaletteID.obsidian.colors.eyeIris!
+        _ = renderer.render(skeleton: sleepPose.skeleton, paletteID: .obsidian, sizePreset: .medium)
+        let w = renderer.config.pixelWidth
+        let h = renderer.config.pixelHeight
+        var leftSleepArc = 0
+        var rightSleepArc = 0
+        for py in 0..<h {
+            for px in 0..<w {
+                let idx = py * w + px
+                guard renderer.parts[idx] == CatPartID.head.rawValue else { continue }
+                let pix = renderer.pixels[idx]
+                let r = Double((pix >> 16) & 0xFF)
+                let g = Double((pix >> 8) & 0xFF)
+                let b = Double(pix & 0xFF)
+                if abs(r - eyeGold.r * 255.0) < 25.0
+                    && abs(g - eyeGold.g * 255.0) < 25.0
+                    && abs(b - eyeGold.b * 255.0) < 25.0 {
+                    if px < w / 2 { leftSleepArc += 1 } else { rightSleepArc += 1 }
+                }
+            }
+        }
+        #expect(leftSleepArc >= 10)
+        #expect(rightSleepArc >= 10)
+
+        // 3. Walk preview stays 360-deg rotating; purr & dizzy start from screenFacingYaw
+        state.setPreviewAction(.walk)
+        let walkStartYaw = state.pose.skeleton.pelvisYaw
+        var walkMaxDelta = 0.0
+        for _ in 0..<40 {
+            let p = state.stepActive(mouseLocation: mouse, deltaTime: 0.05)
+            walkMaxDelta = max(walkMaxDelta, abs(AngleMath.shortestAngleDelta(from: walkStartYaw, to: p.skeleton.pelvisYaw)))
+        }
+        #expect(walkMaxDelta > 1.8)
+
+        // Switch from rotated walk directly to purr & dizzy -> both must start from screenFacingYaw
+        state.setPreviewAction(.purr)
+        #expect(abs(AngleMath.shortestAngleDelta(from: MotionState.screenFacingYaw, to: state.pose.skeleton.pelvisYaw)) < 0.05)
+        state.setPreviewAction(.dizzy)
+        #expect(abs(AngleMath.shortestAngleDelta(from: MotionState.screenFacingYaw, to: state.pose.skeleton.pelvisYaw)) < 0.05)
+        for _ in 0..<45 {
+            state.stepActive(mouseLocation: mouse, deltaTime: 0.025)
+        }
+        // Belly-up Stage 2 dizzy still keeps face toward camera
+        #expect(state.pose.skeleton.headForward.dot(camFront) > 0.7)
+
+        // 4. All non-turning preview modes (even when switched directly from rotated .walk) face screen (dot > 0.7)
+        let nonTurningPreviews = ActionPreviewKind.allCases.filter {
+            $0 != .walk && $0 != .purr && $0 != .dizzy
+        }
+        for preview in nonTurningPreviews {
+            state.setPreviewAction(.walk)
+            for _ in 0..<15 {
+                state.stepActive(mouseLocation: mouse, deltaTime: 0.05)
+            }
+            state.setPreviewAction(preview)
+            for _ in 0..<25 {
+                let p = state.stepActive(mouseLocation: mouse, deltaTime: 0.025)
+                #expect(
+                    p.skeleton.headForward.dot(camFront) > 0.7,
+                    "Preview \(preview.rawValue) drifted away from screen: dot=\(p.skeleton.headForward.dot(camFront))"
+                )
+            }
+        }
+    }
 }

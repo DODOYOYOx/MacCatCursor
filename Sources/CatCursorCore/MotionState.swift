@@ -307,6 +307,11 @@ public struct CatPose: Sendable, Equatable {
 /// Pure, testable Phase 2 state machine driving 3D cat locomotion, stationary evolution,
 /// global click/scroll/gesture reactions, action preview, and 3-tier power saving.
 public struct MotionState: Sendable {
+    /// Yaw angle (`-90°`) in the right-handed ground plane (`+X` right, `+Y` away from screen, `+Z` up)
+    /// where `forward = (0, -1, 0)` directly faces the `0.36 rad` orthographic camera
+    /// (`camFront = (0, -cos(0.36), sin(0.36))`).
+    public static let screenFacingYaw: Double = -Double.pi / 2.0
+
     private enum QueuedAction: Sendable, Equatable {
         case pawLeft
         case pawRight
@@ -467,11 +472,11 @@ public struct MotionState: Sendable {
 
         let initialPos = Self.targetPosition(for: initialMouseLocation, offset: configuration.followOffset)
         self.position = initialPos
-        let launchYaw = -.pi * 0.42 // Friendly 3/4 front-right facing at launch
+        let launchYaw = Self.screenFacingYaw
         self.pelvisYaw = launchYaw
         self.chestYaw = launchYaw
         self.neckYaw = launchYaw
-        self.headYaw = Self.angleToward(from: initialPos, to: initialMouseLocation, fallback: launchYaw)
+        self.headYaw = launchYaw
         self.behaviorState = .idle
         self.previousBehaviorState = .idle
         self.refreshTier = .active
@@ -560,9 +565,13 @@ public struct MotionState: Sendable {
         dragYarnTime = 0.0
         dragYarnWasPreview = false
         lastDragTargetMouse = safeMouse
-        chestYaw = pelvisYaw
-        neckYaw = pelvisYaw
-        headYaw = Self.angleToward(from: position, to: safeMouse, fallback: pelvisYaw)
+        pelvisYaw = Self.screenFacingYaw
+        chestYaw = Self.screenFacingYaw
+        neckYaw = Self.screenFacingYaw
+        headYaw = Self.screenFacingYaw
+        headPitch = 0
+        headRoll = 0
+        bodyRoll = 0
         squashStretch = 1.0
         squashVelocity = 0.0
         bodyPitchOffset = 0.0
@@ -642,6 +651,46 @@ public struct MotionState: Sendable {
                 dragYarnWasPreview = false
             }
             previewAnchorPosition = position
+            let initialOrient = Self.previewOrientation(for: preview, elapsed: 0)
+            pelvisYaw = initialOrient.bodyYaw
+            chestYaw = initialOrient.bodyYaw
+            neckYaw = initialOrient.bodyYaw
+            headYaw = initialOrient.headYaw
+            headPitch = initialOrient.headPitch
+            headRoll = 0
+            bodyRoll = 0
+            let initSit: Double
+            let initLie: Double
+            switch preview {
+            case .sit, .waitThinking:
+                initSit = 1.0
+                initLie = 0.0
+            case .lieDown:
+                initSit = 0.35
+                initLie = 0.0
+            case .sleep, .wakeUp:
+                initSit = 0.0
+                initLie = 1.0
+            default:
+                initSit = 0.0
+                initLie = 0.0
+            }
+            let initBasis = CatSkeletonBuilder.makeBasis(yaw: pelvisYaw, pitch: initSit * 0.56 - initLie * 0.06, roll: 0)
+            let initTailRoot = CatSkeletonBuilder.tailRootPoint(
+                bodyYaw: pelvisYaw,
+                sitBlend: initSit,
+                lieBlend: initLie,
+                elevationLift: 0,
+                breathPhase: breathPhase
+            )
+            tailSimulation.reset(
+                root: initTailRoot,
+                bodyForward: initBasis.forward,
+                bodyLeft: initBasis.left,
+                bodyUp: initBasis.up,
+                tailPhase: tailPhase,
+                behavior: previewBehavior(for: preview)
+            )
             switch preview {
             case .pawLeft:
                 startAction(.pawLeft)
@@ -664,7 +713,7 @@ public struct MotionState: Sendable {
                     duration: configuration.purrActionDuration,
                     rollDirection: 1,
                     sparkEmitted: false,
-                    baseYaw: pelvisYaw
+                    baseYaw: Self.screenFacingYaw
                 )
             case .dizzy:
                 activeAction = ActiveAction(
@@ -673,7 +722,7 @@ public struct MotionState: Sendable {
                     duration: configuration.dizzyActionDuration,
                     rollDirection: 1,
                     sparkEmitted: false,
-                    baseYaw: pelvisYaw
+                    baseYaw: Self.screenFacingYaw
                 )
             case .sit, .waitThinking:
                 sitBlend = 1.0
@@ -688,6 +737,7 @@ public struct MotionState: Sendable {
                 sitBlend = 0.0
                 lieBlend = 0.0
             }
+            rebuildPose(mouseLocation: lastMouseLocation, deltaTime: 0)
         } else {
             previewAnchorPosition = nil
             bodyRoll = 0
@@ -1038,18 +1088,21 @@ public struct MotionState: Sendable {
         let prevPosition = position
         let anchor = previewAnchorPosition ?? position
 
+        let headAlpha = dt > 0 ? (1.0 - exp(-configuration.headYawFollowRate * dt)) : 1.0
+
         switch preview {
         case .idle:
             position = anchor
             behaviorState = .idle
             smoothedSpeed = 0
-            let lookTarget = AngleMath.normalizeAngle(anchorYawForIdle() + sin(previewElapsed * 1.15) * 0.28)
+            let orient = Self.previewOrientation(for: .idle, elapsed: previewElapsed)
             stepCascadingYaws(
-                targetHeadYaw: lookTarget,
-                targetBodyYaw: pelvisYaw,
+                targetHeadYaw: orient.headYaw,
+                targetBodyYaw: orient.bodyYaw,
                 isLocomoting: false,
                 deltaTime: dt
             )
+            headPitch = AngleMath.lerp(headPitch, orient.headPitch, t: headAlpha)
 
         case .walk:
             let radius = 48.0
@@ -1064,60 +1117,85 @@ public struct MotionState: Sendable {
                 isLocomoting: true,
                 deltaTime: dt
             )
+            headPitch = AngleMath.lerp(headPitch, 0.0, t: headAlpha)
             behaviorState = .walk
             smoothedSpeed = 120.0
 
         case .run:
-            let radius = 58.0
-            let omega = 3.1
-            let angle = previewElapsed * omega
-            let nextPos = CGPoint(x: anchor.x + cos(angle) * radius, y: anchor.y + sin(angle) * radius)
-            let tangentYaw = AngleMath.normalizeAngle(angle + .pi * 0.5)
-            position = nextPos
+            position = anchor
+            let orient = Self.previewOrientation(for: .run, elapsed: previewElapsed)
             stepCascadingYaws(
-                targetHeadYaw: tangentYaw,
-                targetBodyYaw: tangentYaw,
-                isLocomoting: true,
+                targetHeadYaw: orient.headYaw,
+                targetBodyYaw: orient.bodyYaw,
+                isLocomoting: false,
                 deltaTime: dt
             )
+            headPitch = AngleMath.lerp(headPitch, orient.headPitch, t: headAlpha)
             behaviorState = .run
             smoothedSpeed = 480.0
 
         case .sit:
             position = anchor
+            let orient = Self.previewOrientation(for: .sit, elapsed: previewElapsed)
+            stepCascadingYaws(
+                targetHeadYaw: orient.headYaw,
+                targetBodyYaw: orient.bodyYaw,
+                isLocomoting: false,
+                deltaTime: dt
+            )
+            headPitch = AngleMath.lerp(headPitch, orient.headPitch, t: headAlpha)
             behaviorState = .sit
             smoothedSpeed = 0
 
         case .waitThinking:
             position = anchor
+            let orient = Self.previewOrientation(for: .waitThinking, elapsed: previewElapsed)
+            stepCascadingYaws(
+                targetHeadYaw: orient.headYaw,
+                targetBodyYaw: orient.bodyYaw,
+                isLocomoting: false,
+                deltaTime: dt
+            )
+            headPitch = AngleMath.lerp(headPitch, orient.headPitch, t: headAlpha)
             behaviorState = .waitThinking
             smoothedSpeed = 0
 
         case .lieDown:
             position = anchor
+            let orient = Self.previewOrientation(for: .lieDown, elapsed: previewElapsed)
+            stepCascadingYaws(
+                targetHeadYaw: orient.headYaw,
+                targetBodyYaw: orient.bodyYaw,
+                isLocomoting: false,
+                deltaTime: dt
+            )
+            headPitch = AngleMath.lerp(headPitch, orient.headPitch, t: headAlpha)
             behaviorState = .lieDown
             smoothedSpeed = 0
 
         case .sleep:
             position = anchor
+            let orient = Self.previewOrientation(for: .sleep, elapsed: previewElapsed)
+            stepCascadingYaws(
+                targetHeadYaw: orient.headYaw,
+                targetBodyYaw: orient.bodyYaw,
+                isLocomoting: false,
+                deltaTime: dt
+            )
+            headPitch = AngleMath.lerp(headPitch, orient.headPitch, t: headAlpha)
             behaviorState = .sleep
             smoothedSpeed = 0
 
         case .dragPounce:
-            let radius = 42.0
-            let omega = 1.65
-            let angle = previewElapsed * omega
-            let nextPos = CGPoint(x: anchor.x + cos(angle) * radius, y: anchor.y + sin(angle) * radius * 0.55)
-            let dx = -sin(angle) * radius * omega
-            let dy = cos(angle) * radius * 0.55 * omega
-            let moveYaw = atan2(dy, dx)
-            position = nextPos
+            position = anchor
+            let orient = Self.previewOrientation(for: .dragPounce, elapsed: previewElapsed)
             stepCascadingYaws(
-                targetHeadYaw: moveYaw,
-                targetBodyYaw: moveYaw,
-                isLocomoting: true,
+                targetHeadYaw: orient.headYaw,
+                targetBodyYaw: orient.bodyYaw,
+                isLocomoting: false,
                 deltaTime: dt
             )
+            headPitch = AngleMath.lerp(headPitch, orient.headPitch, t: headAlpha)
             behaviorState = .dragPounce
             smoothedSpeed = 140.0
 
@@ -1132,7 +1210,7 @@ public struct MotionState: Sendable {
                     duration: configuration.purrActionDuration,
                     rollDirection: 1,
                     sparkEmitted: false,
-                    baseYaw: pelvisYaw
+                    baseYaw: Self.screenFacingYaw
                 )
             }
 
@@ -1147,13 +1225,21 @@ public struct MotionState: Sendable {
                     duration: configuration.dizzyActionDuration,
                     rollDirection: 1,
                     sparkEmitted: false,
-                    baseYaw: pelvisYaw
+                    baseYaw: Self.screenFacingYaw
                 )
             }
 
         case .wakeUp, .stretch, .pawLeft, .pawRight, .pawBoth, .roll, .meow:
             position = anchor
             smoothedSpeed = 0
+            let orient = Self.previewOrientation(for: preview, elapsed: previewElapsed)
+            stepCascadingYaws(
+                targetHeadYaw: orient.headYaw,
+                targetBodyYaw: orient.bodyYaw,
+                isLocomoting: false,
+                deltaTime: dt
+            )
+            headPitch = AngleMath.lerp(headPitch, orient.headPitch, t: headAlpha)
             if activeAction == nil {
                 previewLoopCooldown -= dt
                 if previewLoopCooldown <= 0 {
@@ -1206,8 +1292,90 @@ public struct MotionState: Sendable {
         refreshTier = .active
     }
 
-    private func anchorYawForIdle() -> Double {
-        pelvisYaw
+    private static func previewOrientation(
+        for preview: ActionPreviewKind,
+        elapsed: TimeInterval
+    ) -> (bodyYaw: Double, headYaw: Double, headPitch: Double) {
+        switch preview {
+        case .idle:
+            return (
+                Self.screenFacingYaw,
+                AngleMath.normalizeAngle(Self.screenFacingYaw + sin(elapsed * 1.15) * 0.10),
+                0.0
+            )
+        case .walk:
+            return (Self.screenFacingYaw, Self.screenFacingYaw, 0.0)
+        case .run:
+            return (
+                AngleMath.normalizeAngle(Self.screenFacingYaw + 0.28),
+                AngleMath.normalizeAngle(Self.screenFacingYaw + 0.22),
+                0.05
+            )
+        case .sit, .lieDown, .sleep, .wakeUp, .meow:
+            return (Self.screenFacingYaw, Self.screenFacingYaw, 0.0)
+        case .waitThinking:
+            return (
+                Self.screenFacingYaw,
+                AngleMath.normalizeAngle(Self.screenFacingYaw + sin(elapsed * 1.4) * 0.08),
+                0.0
+            )
+        case .pawLeft:
+            return (
+                AngleMath.normalizeAngle(Self.screenFacingYaw + 0.24),
+                AngleMath.normalizeAngle(Self.screenFacingYaw + 0.24),
+                0.06
+            )
+        case .pawRight:
+            return (
+                AngleMath.normalizeAngle(Self.screenFacingYaw - 0.24),
+                AngleMath.normalizeAngle(Self.screenFacingYaw - 0.24),
+                0.06
+            )
+        case .pawBoth:
+            return (Self.screenFacingYaw, Self.screenFacingYaw, 0.04)
+        case .stretch:
+            return (
+                AngleMath.normalizeAngle(Self.screenFacingYaw + 0.28),
+                AngleMath.normalizeAngle(Self.screenFacingYaw + 0.22),
+                0.0
+            )
+        case .roll:
+            return (
+                AngleMath.normalizeAngle(Self.screenFacingYaw + 0.22),
+                AngleMath.normalizeAngle(Self.screenFacingYaw + 0.22),
+                0.08
+            )
+        case .dragPounce:
+            return (
+                AngleMath.normalizeAngle(Self.screenFacingYaw + 0.26),
+                AngleMath.normalizeAngle(Self.screenFacingYaw + 0.22),
+                0.0
+            )
+        case .purr, .dizzy:
+            return (Self.screenFacingYaw, Self.screenFacingYaw, 0.0)
+        }
+    }
+
+    private func previewBehavior(for preview: ActionPreviewKind) -> CatBehaviorState {
+        switch preview {
+        case .idle: return .idle
+        case .walk: return .walk
+        case .run: return .run
+        case .sit: return .sit
+        case .waitThinking: return .waitThinking
+        case .lieDown: return .lieDown
+        case .sleep: return .sleep
+        case .wakeUp: return .wakeUp
+        case .pawLeft: return .pawLeft
+        case .pawRight: return .pawRight
+        case .pawBoth: return .pawBoth
+        case .dizzy: return .dizzy
+        case .purr: return .purr
+        case .stretch: return .stretch
+        case .meow: return .meow
+        case .roll: return .roll
+        case .dragPounce: return .dragPounce
+        }
     }
 
     private mutating func enterDragPounce() {
@@ -1334,7 +1502,7 @@ public struct MotionState: Sendable {
             // Stage 2 (0.21..1.0, ~2.85s): landing squash cushion + 180-deg belly-up fall
             if progress < 0.21 {
                 let spinU = progress / 0.21
-                let spinAngle = AngleMath.smoothstep(spinU) * (.pi * 3.6) // 1.8 full spins (>= 1.5)
+                let spinAngle = AngleMath.smoothstep(spinU) * (.pi * 4.0) // 2.0 full spins (>= 1.5), returns to baseYaw
                 let targetSpinYaw = AngleMath.normalizeAngle(action.baseYaw + spinAngle)
                 stepCascadingYaws(
                     targetHeadYaw: targetSpinYaw,
@@ -1446,9 +1614,14 @@ public struct MotionState: Sendable {
             chestYaw = AngleMath.lerpAngle(from: chestYaw, to: chestTarget, t: chestAlpha)
             pelvisYaw = AngleMath.lerpAngle(from: pelvisYaw, to: chestYaw, t: pelvisAlpha)
         } else {
-            let neckTarget = AngleMath.lerpAngle(from: chestYaw, to: headYaw, t: 0.55)
+            let neckTarget = AngleMath.lerpAngle(from: chestYaw, to: headYaw, t: 0.72)
             neckYaw = AngleMath.lerpAngle(from: neckYaw, to: neckTarget, t: neckAlpha)
-            chestYaw = AngleMath.lerpAngle(from: chestYaw, to: targetBodyYaw, t: chestAlpha)
+            let bodyGap = AngleMath.shortestAngleDelta(from: chestYaw, to: targetBodyYaw)
+            let neckGap = AngleMath.shortestAngleDelta(from: chestYaw, to: neckYaw)
+            let chestTarget = (abs(bodyGap) > 0.05 && bodyGap * neckGap > 0 && abs(neckGap) < abs(bodyGap))
+                ? neckYaw
+                : targetBodyYaw
+            chestYaw = AngleMath.lerpAngle(from: chestYaw, to: chestTarget, t: chestAlpha)
             pelvisYaw = AngleMath.lerpAngle(from: pelvisYaw, to: chestYaw, t: pelvisAlpha)
         }
 
@@ -1490,28 +1663,54 @@ public struct MotionState: Sendable {
             )
             headPitch = AngleMath.lerp(headPitch, 0.05, t: headAlpha)
         } else {
-            // At rest or pawing, head gently tracks cursor direction relative to body
-            let desiredHeadYaw = Self.angleToward(from: position, to: mouseLocation, fallback: pelvisYaw)
-            let diff = AngleMath.shortestAngleDelta(from: pelvisYaw, to: desiredHeadYaw)
-            var bodyTargetYaw = pelvisYaw
-            if abs(diff) > 1.15 && activeAction == nil && behaviorState != .sleep {
-                bodyTargetYaw = AngleMath.normalizeAngle(pelvisYaw + diff * 0.35)
+            // Stationary, sitting, sleeping, and screen-facing interactions smoothly converge toward screenFacingYaw
+            let targetBodyYaw: Double
+            let targetHeadYaw: Double
+            let targetPitch: Double
+
+            switch activeAction?.behavior {
+            case .pawLeft:
+                targetBodyYaw = AngleMath.normalizeAngle(Self.screenFacingYaw + 0.24)
+                targetHeadYaw = AngleMath.normalizeAngle(Self.screenFacingYaw + 0.24)
+                targetPitch = 0.06
+            case .pawRight:
+                targetBodyYaw = AngleMath.normalizeAngle(Self.screenFacingYaw - 0.24)
+                targetHeadYaw = AngleMath.normalizeAngle(Self.screenFacingYaw - 0.24)
+                targetPitch = 0.06
+            case .stretch:
+                targetBodyYaw = AngleMath.normalizeAngle(Self.screenFacingYaw + 0.26)
+                targetHeadYaw = AngleMath.normalizeAngle(Self.screenFacingYaw + 0.22)
+                targetPitch = 0.0
+            case .roll:
+                targetBodyYaw = AngleMath.normalizeAngle(Self.screenFacingYaw + 0.22)
+                targetHeadYaw = AngleMath.normalizeAngle(Self.screenFacingYaw + 0.22)
+                targetPitch = 0.08
+            case .pawBoth, .meow, .wakeUp:
+                targetBodyYaw = Self.screenFacingYaw
+                targetHeadYaw = Self.screenFacingYaw
+                targetPitch = 0.04
+            default:
+                if isDragPounceActive {
+                    targetBodyYaw = AngleMath.normalizeAngle(Self.screenFacingYaw + 0.24)
+                    targetHeadYaw = AngleMath.normalizeAngle(Self.screenFacingYaw + 0.20)
+                    targetPitch = 0.0
+                } else {
+                    targetBodyYaw = Self.screenFacingYaw
+                    targetHeadYaw = Self.screenFacingYaw
+                    targetPitch = 0.0
+                }
             }
-            let clampedHeadTarget = AngleMath.normalizeAngle(
-                pelvisYaw + AngleMath.clamp(diff, min: -1.15, max: 1.15)
-            )
+
             stepCascadingYaws(
-                targetHeadYaw: clampedHeadTarget,
-                targetBodyYaw: bodyTargetYaw,
+                targetHeadYaw: targetHeadYaw,
+                targetBodyYaw: targetBodyYaw,
                 isLocomoting: false,
                 deltaTime: dt
             )
-
-            let cursorDist = hypot(mouseLocation.x - position.x, mouseLocation.y - position.y)
-            let targetPitch = cursorDist > 1.0 ? AngleMath.clamp((mouseLocation.y - position.y) / 180.0, min: -0.18, max: 0.22) : 0.0
             headPitch = AngleMath.lerp(headPitch, targetPitch, t: headAlpha)
         }
         _ = remainingDistance
+        _ = mouseLocation
     }
 
     private mutating func advanceSecondarySprings(deltaTime dt: TimeInterval, previousState: CatBehaviorState) {
@@ -1745,13 +1944,24 @@ public struct MotionState: Sendable {
             expression = eyeOpenness <= 0.18 ? .blink : .normal
         }
 
-        let toMouse = CGPoint(x: mouseLocation.x - position.x, y: mouseLocation.y - position.y)
-        let toMouseLen = hypot(toMouse.x, toMouse.y)
         let pawDir: Vec3
-        if toMouseLen > 0.01 {
-            pawDir = Vec3(x: toMouse.x / toMouseLen, y: toMouse.y / toMouseLen, z: 0.12).normalized()
+        if previewAction != nil {
+            pawDir = Vec3(x: cos(headYaw), y: sin(headYaw), z: 0.12).normalized()
         } else {
-            pawDir = Vec3(x: cos(pelvisYaw), y: sin(pelvisYaw), z: 0.12).normalized()
+            let toMouse = CGPoint(x: mouseLocation.x - position.x, y: mouseLocation.y - position.y)
+            let toMouseLen = hypot(toMouse.x, toMouse.y)
+            if toMouseLen > 0.01 {
+                let mouseYaw = atan2(toMouse.y, toMouse.x)
+                let clampedDelta = AngleMath.clamp(
+                    AngleMath.shortestAngleDelta(from: chestYaw, to: mouseYaw),
+                    min: -0.55,
+                    max: 0.55
+                )
+                let finalYaw = AngleMath.normalizeAngle(chestYaw + clampedDelta)
+                pawDir = Vec3(x: cos(finalYaw), y: sin(finalYaw), z: 0.12).normalized()
+            } else {
+                pawDir = Vec3(x: cos(headYaw), y: sin(headYaw), z: 0.12).normalized()
+            }
         }
 
         let skeleton = CatSkeletonBuilder.buildPose(
@@ -2117,14 +2327,5 @@ public struct MotionState: Sendable {
                 i += 1
             }
         }
-    }
-
-    private static func angleToward(from: CGPoint, to: CGPoint, fallback: Double) -> Double {
-        let dx = to.x - from.x
-        let dy = to.y - from.y
-        if hypot(dx, dy) < 1e-4 {
-            return fallback
-        }
-        return atan2(dy, dx)
     }
 }
