@@ -987,97 +987,314 @@ struct MotionStateTests {
         #expect(CatBehaviorState.allCases.count == 17)
     }
 
-    // MARK: - Phase 6: Metaball Silhouette Smoothing, Secondary Motion & 16+1 Actions
+    // MARK: - Phase 8: CPU 3D Orthogonal Analytic Ellipsoid Z-Buffer Tests
 
-    @Test("vImage metaball filter bridges concave corners, keeps gaps open, sharpens edges, and reuses buffers without churn")
-    func metaballSilhouetteSmoothingAndReuse() {
-        let filter = MetaballSilhouetteFilter()
-        let config = MetaballConfiguration(bodyBlurRadiusPt: 3.5, stickerBorderWidthPt: 2.90)
+    @Test("Analytic sphere & oriented ellipsoid Z-buffer intersection, occlusion, and BGRA CGImage orientation")
+    func ellipsoidZBufferAnalyticIntersectionAndOcclusion() {
+        let renderer = EllipsoidZBufferRenderer()
+        renderer.beginFrame(scale: 1.0)
+        #expect(renderer.config.pixelWidth == 408)
+        #expect(renderer.config.pixelHeight == 336)
 
-        // Build an L-shaped 100x100 planar mask (2x Retina -> 50x50pt) plus a separate bar separated by a 10pt (20px) air gap
-        let w = 120
-        let h = 120
-        var raw = [UInt8](repeating: 0, count: w * h)
-        for y in 0..<h {
-            for x in 0..<w {
-                let inVertBar = (x >= 20 && x < 42 && y >= 20 && y < 78)
-                let inHorizBar = (x >= 20 && x < 78 && y >= 56 && y < 78)
-                let inSeparatedBar = (x >= 98 && x < 112 && y >= 20 && y < 78) // 20px = 10pt air gap from x=78
-                if inVertBar || inHorizBar || inSeparatedBar {
-                    raw[y * w + x] = 255
+        // 1. Sphere analytic ray depth check at center pixel & off-center pixel
+        let sphereCenter = Vec3(x: 0.0, y: 0.0, z: 20.0)
+        let sphereRadius = 10.0
+        let redBGRA = EllipsoidZBufferRenderer.packBGRA(CatRGBA(r: 1.0, g: 0.1, b: 0.2, a: 1.0))
+        let blueBGRA = EllipsoidZBufferRenderer.packBGRA(CatRGBA(r: 0.1, g: 0.2, b: 1.0, a: 1.0))
+
+        renderer.rasterizeSphere(
+            center: sphereCenter,
+            radius: sphereRadius,
+            partID: .body,
+            colorBGRA: redBGRA
+        )
+
+        let (cu, cv, cd) = renderer.projectToCamera(sphereCenter)
+        // Find pixel closest to sphere center (cu, cv)
+        let centerPx = Int(((cu - (-renderer.config.logicalWidth * 0.5)) * renderer.config.oversample).rounded())
+        let centerPy = Int((((renderer.config.logicalHeight - renderer.config.baselineFromBottom) - cv) * renderer.config.oversample).rounded())
+        let centerIdx = centerPy * renderer.config.pixelWidth + centerPx
+        #expect(renderer.parts[centerIdx] == CatPartID.body.rawValue)
+
+        let (pu, pv) = renderer.pixelCenter3D(px: centerPx, py: centerPy)
+        let expectedCenterDepth = Float(cd + sqrt(sphereRadius * sphereRadius - ((pu - cu) * (pu - cu) + (pv - cv) * (pv - cv))))
+        #expect(abs(renderer.depth[centerIdx] - expectedCenterDepth) < 1e-4)
+
+        // 2. Oriented ellipsoid placed farther away (behind sphere) must NOT overwrite nearer sphere,
+        //    while an oriented ellipsoid placed closer in front MUST overwrite depth, partID, and color.
+        let basisFar = CatSkeletonBuilder.makeBasis(yaw: 0.6, pitch: 0.35, roll: -0.25)
+        let farEllipsoidCenter = sphereCenter + Projection3D(elevationDegrees: 23.0).cameraDirection * (-6.0)
+        renderer.rasterizeEllipsoid(
+            center: farEllipsoidCenter,
+            axisU: basisFar.forward,
+            axisV: basisFar.left,
+            axisW: basisFar.up,
+            radii: Vec3(x: 9.0, y: 6.0, z: 4.0),
+            partID: .head,
+            colorBGRA: blueBGRA
+        )
+        #expect(renderer.parts[centerIdx] == CatPartID.body.rawValue)
+        #expect(renderer.pixels[centerIdx] == redBGRA)
+
+        let nearEllipsoidCenter = sphereCenter + Projection3D(elevationDegrees: 23.0).cameraDirection * 8.0
+        renderer.rasterizeEllipsoid(
+            center: nearEllipsoidCenter,
+            axisU: basisFar.forward,
+            axisV: basisFar.left,
+            axisW: basisFar.up,
+            radii: Vec3(x: 6.0, y: 4.0, z: 3.5),
+            partID: .head,
+            colorBGRA: blueBGRA
+        )
+        #expect(renderer.parts[centerIdx] == CatPartID.head.rawValue)
+        #expect(renderer.pixels[centerIdx] == blueBGRA)
+        #expect(renderer.depth[centerIdx] > expectedCenterDepth)
+
+        // Verify analytical ellipsoid equation || M * (worldPoint - C) || == 1 on hit surface
+        if let worldHit = renderer.worldPointAt(px: centerPx, py: centerPy) {
+            let rel = worldHit - nearEllipsoidCenter
+            let lx = rel.dot(basisFar.forward) / 6.0
+            let ly = rel.dot(basisFar.left) / 4.0
+            let lz = rel.dot(basisFar.up) / 3.5
+            let normSq = lx * lx + ly * ly + lz * lz
+            #expect(abs(normSq - 1.0) < 1e-3)
+        } else {
+            Issue.record("Expected worldPointAt center pixel to be non-nil")
+        }
+
+        // 3. CGImage export & BGRA8888 channel / orientation check
+        let image = renderer.makeCGImage()
+        #expect(image != nil)
+        if let cgImage = image {
+            let w = renderer.config.pixelWidth
+            let h = renderer.config.pixelHeight
+            var rgba = [UInt8](repeating: 0, count: w * h * 4)
+            let cs = CGColorSpaceCreateDeviceRGB()
+            if let verifyCtx = CGContext(
+                data: &rgba,
+                width: w,
+                height: h,
+                bitsPerComponent: 8,
+                bytesPerRow: w * 4,
+                space: cs,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            ) {
+                verifyCtx.draw(cgImage, in: CGRect(x: 0, y: 0, width: w, height: h))
+            }
+            // In verifyCtx (bottom-up), pixel row `centerPy` from top maps to row `(h - 1 - centerPy)` from bottom
+            let verifyRowFromTop = centerPy
+            let off = (verifyRowFromTop * w + centerPx) * 4
+            // Center pixel was blueBGRA (r ~ 26, g ~ 51, b = 255, a = 255)
+            #expect(rgba[off] < 40)       // R
+            #expect(rgba[off + 1] < 70)   // G
+            #expect(rgba[off + 2] > 240)  // B
+            #expect(rgba[off + 3] == 255) // A
+        }
+    }
+
+    @Test("3D skull surface shading renders gold eyes in pure 90-deg left/right side views and culls all facial features in pure back view")
+    func skullSurfaceShadingSideViewAndBackfaceCulling() {
+        let renderer = EllipsoidZBufferRenderer()
+        let tail = TailSimulation()
+        let obsidian = CatPaletteID.obsidian
+        let eyeGold = obsidian.colors.eyeIris!
+
+        func buildAndRender(yaw: Double) -> EllipsoidZBufferRenderResult? {
+            let pose = CatSkeletonBuilder.buildPose(
+                params: .init(
+                    behavior: .idle,
+                    expression: .normal,
+                    bodyYaw: yaw,
+                    headYaw: yaw,
+                    headPitch: 0.0,
+                    headRoll: 0.0,
+                    bodyRoll: 0.0,
+                    gaitPhase: 0.0,
+                    tailPhase: 0.0,
+                    breathPhase: 0.0,
+                    sitBlend: 0.0,
+                    lieBlend: 0.0,
+                    actionProgress: 0.0,
+                    speedNormalized: 0.0,
+                    eyeOpenness: 1.0,
+                    gazeOffset: .zero,
+                    pawTargetDirectionLocal: Vec3(x: cos(yaw), y: sin(yaw), z: 0)
+                ),
+                tailPoints: tail.nodes,
+                tailRadii: tail.radii
+            )
+            return renderer.render(skeleton: pose, paletteID: obsidian, sizePreset: .medium)
+        }
+
+        func countGoldEyePixels() -> Int {
+            var count = 0
+            let targetR = eyeGold.r * 255.0
+            let targetG = eyeGold.g * 255.0
+            let targetB = eyeGold.b * 255.0
+            for i in 0..<renderer.parts.count where renderer.parts[i] == CatPartID.head.rawValue {
+                let px = renderer.pixels[i]
+                let r = Double((px >> 16) & 0xFF)
+                let g = Double((px >> 8) & 0xFF)
+                let b = Double(px & 0xFF)
+                if abs(r - targetR) < 40.0 && abs(g - targetG) < 40.0 && abs(b - targetB) < 40.0 {
+                    count += 1
+                }
+            }
+            return count
+        }
+
+        func countAnyBrightFacialPixelsOnHead() -> Int {
+            let base = obsidian.colors.baseCoat
+            let maxBaseChannel = max(base.r, max(base.g, base.b)) * 255.0
+            var count = 0
+            for i in 0..<renderer.parts.count where renderer.parts[i] == CatPartID.head.rawValue {
+                let px = renderer.pixels[i]
+                let r = Double((px >> 16) & 0xFF)
+                let g = Double((px >> 8) & 0xFF)
+                let b = Double(px & 0xFF)
+                // Any facial feature (gold eyes, pink nose, silver mouth, rosy cheek) is distinctly brighter than carbon black #09090B
+                if max(r, max(g, b)) > maxBaseChannel + 25.0 {
+                    count += 1
+                }
+            }
+            return count
+        }
+
+        // 1. Pure 90-degree right profile (yaw = 0) -> must have bright #EAB73C gold eye pixels
+        let rightRes = buildAndRender(yaw: 0.0)
+        #expect(rightRes != nil)
+        #expect(countGoldEyePixels() >= 20)
+
+        // 2. Pure 90-degree left profile (yaw = pi) -> must have bright #EAB73C gold eye pixels
+        let leftRes = buildAndRender(yaw: .pi)
+        #expect(leftRes != nil)
+        #expect(countGoldEyePixels() >= 20)
+
+        // 3. Pure back view (yaw = +pi/2) -> backface culling must yield ZERO facial feature pixels
+        let backRes = buildAndRender(yaw: .pi * 0.5)
+        #expect(backRes != nil)
+        #expect(countGoldEyePixels() == 0)
+        #expect(countAnyBrightFacialPixelsOnHead() == 0)
+    }
+
+    @Test("Crease pass highlights foreground depth steps without triggering on ear-to-head or same-part junctions")
+    func creaseDepthDetectionAndExclusions() {
+        let renderer = EllipsoidZBufferRenderer()
+        let paletteID = CatPaletteID.obsidian
+        let palette = paletteID.colors
+        let creaseBGRA = EllipsoidZBufferRenderer.packBGRA(
+            EllipsoidZBufferRenderer.creaseColor(for: paletteID, palette: palette)
+        )
+        let baseBGRA = EllipsoidZBufferRenderer.packBGRA(palette.baseCoat)
+
+        // 1. Foreground foot overlapping deeper body must trigger creaseBGRA on overlap edge
+        renderer.beginFrame(scale: 1.55)
+        renderer.rasterizeSphere(center: Vec3(x: 0, y: 2, z: 12), radius: 10.0, partID: .body, colorBGRA: baseBGRA)
+        renderer.rasterizeSphere(center: Vec3(x: 0, y: -6, z: 12), radius: 4.0, partID: .frontLeftFoot, colorBGRA: baseBGRA)
+        renderer.applyCreasePass(palette: palette, paletteID: paletteID)
+
+        var footCreaseCount = 0
+        for i in 0..<renderer.parts.count where renderer.parts[i] == CatPartID.frontLeftFoot.rawValue {
+            if renderer.pixels[i] == creaseBGRA {
+                footCreaseCount += 1
+            }
+        }
+        #expect(footCreaseCount >= 8)
+
+        // 2. Ear overlapping head (even with depth difference) must NOT trigger creaseBGRA
+        renderer.beginFrame(scale: 1.55)
+        renderer.rasterizeSphere(center: Vec3(x: 0, y: 4, z: 20), radius: 10.0, partID: .head, colorBGRA: baseBGRA)
+        renderer.rasterizeSphere(center: Vec3(x: 0, y: -4, z: 24), radius: 4.0, partID: .leftEar, colorBGRA: baseBGRA)
+        renderer.applyCreasePass(palette: palette, paletteID: paletteID)
+
+        var earOrHeadCreaseCount = 0
+        for i in 0..<renderer.parts.count {
+            if renderer.pixels[i] == creaseBGRA {
+                earOrHeadCreaseCount += 1
+            }
+        }
+        #expect(earOrHeadCreaseCount == 0)
+
+        // 3. Same-part continuous spine spheres must NOT trigger creaseBGRA
+        renderer.beginFrame(scale: 1.55)
+        renderer.rasterizeSphere(center: Vec3(x: -5, y: 2, z: 12), radius: 6.5, partID: .body, colorBGRA: baseBGRA)
+        renderer.rasterizeSphere(center: Vec3(x: 0, y: -4, z: 12), radius: 6.5, partID: .body, colorBGRA: baseBGRA)
+        renderer.applyCreasePass(palette: palette, paletteID: paletteID)
+        #expect(!renderer.pixels.contains(creaseBGRA))
+    }
+
+    @Test("Single-pass EDT warm-white sticker border expands strictly outside foreground without invading body pixels")
+    func edtStickerBorderExteriorOnly() {
+        let renderer = EllipsoidZBufferRenderer()
+        renderer.beginFrame(scale: 1.55)
+
+        let bodyBGRA = EllipsoidZBufferRenderer.packBGRA(CatPaletteID.obsidian.colors.baseCoat)
+        let borderBGRA = EllipsoidZBufferRenderer.packBGRA(CatPaletteID.warmStickerWhite)
+
+        renderer.rasterizeSphere(center: Vec3(x: 0, y: 0, z: 18), radius: 8.0, partID: .body, colorBGRA: bodyBGRA)
+
+        let foregroundIndices = renderer.parts.indices.filter { renderer.parts[$0] != 0 }
+        #expect(!foregroundIndices.isEmpty)
+
+        renderer.applyStickerOutlinePass(borderWidthPt: CatSizePreset.medium.stickerBorderWidth, borderColorBGRA: borderBGRA)
+
+        // 1. No interior foreground pixel may be overwritten by the sticker border
+        for idx in foregroundIndices {
+            #expect(renderer.pixels[idx] == bodyBGRA)
+        }
+
+        // 2. Exterior pixels within border radius (~5.8px at 2x) must receive warm-white border
+        var borderPixelCount = 0
+        for idx in 0..<renderer.parts.count where renderer.parts[idx] == 0 {
+            if renderer.pixels[idx] == borderBGRA {
+                borderPixelCount += 1
+            }
+        }
+        #expect(borderPixelCount > 100)
+    }
+
+    @Test("CPU 3D Z-buffer renders all 17 actions, 360-deg orientations, 4 palettes, and 3 sizes (including 1.85x) without clipping or NaN")
+    func zBufferAllActionsPalettesSizesNoClippingOrNaN() {
+        let renderer = EllipsoidZBufferRenderer()
+        var state = MotionState(
+            initialMouseLocation: CGPoint(x: -1920, y: -1080),
+            blinkIntervalGenerator: { _ in 20.0 }
+        )
+        let w = renderer.config.pixelWidth
+        let h = renderer.config.pixelHeight
+
+        for preview in ActionPreviewKind.allCases {
+            state.setPreviewAction(preview)
+            for step in 0..<6 {
+                let angle = Double(step) * (.pi / 3.0)
+                let mouse = CGPoint(x: -1920 + cos(angle) * 80.0, y: -1080 + sin(angle) * 80.0)
+                let pose = state.stepActive(mouseLocation: mouse, deltaTime: 0.04)
+
+                let palette = CatPaletteID.allCases[step % CatPaletteID.allCases.count]
+                // Always verify large 1.85x stays strictly inside the oversampled Z-buffer without clipping
+                let result = renderer.render(skeleton: pose.skeleton, paletteID: palette, sizePreset: .large)
+                #expect(result != nil)
+
+                // Zero foreground or sticker pixels on outer boundary rows/cols
+                for x in 0..<w {
+                    #expect(renderer.pixels[x] == 0)
+                    #expect(renderer.pixels[(h - 1) * w + x] == 0)
+                }
+                for y in 0..<h {
+                    #expect(renderer.pixels[y * w] == 0)
+                    #expect(renderer.pixels[y * w + (w - 1)] == 0)
                 }
             }
         }
 
-        let first = filter.processRawPlanar(rawAlpha: raw, width: w, height: h, backingScale: 2.0, configuration: config)
-        #expect(first != nil)
-        let reallocAfterFirst = filter.bufferReallocationCount
-        #expect(reallocAfterFirst == 1)
-
-        // Repeated calls with same dimensions must reuse pre-allocated buffers (zero reallocations)
-        let second = filter.processRawPlanar(rawAlpha: raw, width: w, height: h, backingScale: 2.0, configuration: config)
-        #expect(second != nil)
-        #expect(filter.bufferReallocationCount == reallocAfterFirst)
-
-        if let res = second {
-            // 1. Concave inner corner just outside (42, 55) where raw == 0 should be bridged by soft-union fillet (> 128)
-            let cornerIdx = 55 * w + 42
-            #expect(raw[cornerIdx] == 0)
-            #expect(res.smoothedAlpha[cornerIdx] >= 120)
-            #expect(res.bodyMask[cornerIdx] >= 100)
-
-            // 2. Air gap midpoint (x = 88, y = 40) stays cleanly 0 in bodyMask (no over-merging)
-            let gapIdx = 40 * w + 88
-            #expect(res.bodyMask[gapIdx] == 0)
-
-            // 3. Convex outer edge stays crisp (few intermediate AA pixels)
-            var aaCount = 0
-            for x in 5..<25 {
-                let v = res.bodyMask[40 * w + x]
-                if v > 0 && v < 255 { aaCount += 1 }
+        // Also check small & medium presets across all 4 palettes
+        let idlePose = state.stepActive(mouseLocation: CGPoint(x: -1920, y: -1080), deltaTime: 0.016)
+        for palette in CatPaletteID.allCases {
+            for size in CatSizePreset.allCases {
+                let res = renderer.render(skeleton: idlePose.skeleton, paletteID: palette, sizePreset: size)
+                #expect(res != nil)
+                #expect(res?.pixelWidth == w && res?.pixelHeight == h)
             }
-            #expect(aaCount <= 4)
-
-            // 4. Sticker mask expands cleanly outside bodyMask (e.g. x = 16, y = 40 is 4px = 2pt outside left edge x = 20)
-            let stickerEdgeIdx = 40 * w + 16
-            #expect(res.bodyMask[stickerEdgeIdx] == 0)
-            #expect(res.stickerMask[stickerEdgeIdx] > 100)
-        }
-
-        // End-to-end CoreGraphics rasterization & clip(to:mask:) orientation sanity + degenerate ROI safety
-        let emptyResult = filter.process(roiRect: .zero, backingScale: 2.0, configuration: config) { _ in }
-        #expect(emptyResult == nil)
-
-        let roi = CGRect(x: -30, y: -30, width: 60, height: 60)
-        let cgResult = filter.process(roiRect: roi, backingScale: 2.0, configuration: config) { ctx in
-            ctx.fillEllipse(in: CGRect(x: -12, y: -12, width: 24, height: 24))
-        }
-        #expect(cgResult != nil)
-        #expect(cgResult?.pixelWidth == 120)
-        #expect(cgResult?.pixelHeight == 120)
-
-        if let masks = cgResult {
-            var rgba = [UInt8](repeating: 0, count: 120 * 120 * 4)
-            let cs = CGColorSpaceCreateDeviceRGB()
-            if let verifyCtx = CGContext(
-                data: &rgba,
-                width: 120,
-                height: 120,
-                bitsPerComponent: 8,
-                bytesPerRow: 120 * 4,
-                space: cs,
-                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-            ) {
-                verifyCtx.scaleBy(x: 2.0, y: 2.0)
-                verifyCtx.translateBy(x: 30, y: 30)
-                verifyCtx.clip(to: masks.roiRect, mask: masks.bodyMask)
-                verifyCtx.setFillColor(CGColor(red: 1.0, green: 0.0, blue: 0.0, alpha: 1.0))
-                verifyCtx.fill(masks.roiRect)
-            }
-            let centerOffset = (60 * 120 + 60) * 4
-            let cornerOffset = (5 * 120 + 5) * 4
-            #expect(rgba[centerOffset] > 200 && rgba[centerOffset + 3] > 200)
-            #expect(rgba[cornerOffset] == 0 && rgba[cornerOffset + 3] == 0)
         }
     }
 

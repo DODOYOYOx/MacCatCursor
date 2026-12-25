@@ -19,8 +19,8 @@
     open dist/MacCatCursor.app
     ```
 - **依赖策略**：
-  - 纯原生 **Swift + AppKit + SwiftUI (`MenuBarExtra`) + CoreGraphics (`CGContext`) + Accelerate (`vImage`) + QuartzCore (`CADisplayLink`)**。
-  - **零第三方依赖**：禁止引入 Electron、Tauri 或任何第三方包；如未来确需新增依赖，必须先与维护者确认。
+  - 纯原生 **Swift + AppKit + SwiftUI (`MenuBarExtra`) + CoreGraphics (`CGContext`) + QuartzCore (`CADisplayLink`)**。
+  - **零第三方依赖**：禁止引入 Electron、Tauri 或任何第三方包（Phase 8 起亦已移除旧 2D `Accelerate/vImage` 融球依赖）；如未来确需新增依赖，必须先与维护者确认。
 
 ## 2. 构建、测试与检查命令
 
@@ -47,7 +47,7 @@
 - **目录结构与职责边界**：
   - `Package.swift`：定义 `CatCursorCore`、`MacCatCursor`、`CatCursorCoreTests` 三个 target（均启用 Swift 6 语言模式）。
   - `Sources/CatCursorCore/Math3D.swift`：右手局部 3D 向量、`23°` 俯视正交投影、最短角差插值、2-Bone 解析 IK 及全边界安全数学函数。
-  - `Sources/CatCursorCore/MetaballSmoothing.swift`：纯原生 `Accelerate.vImage` 紧致 ROI 离屏融球平滑与双阈值抗锯齿重建管线（预分配 `rawAlpha` / `blurScratch` / `smoothedAlpha` / `bodyMask` / `stickerMask` / `rimMask` 缓冲零每帧堆分配、`3.2–4.0pt` Soft Union 卷积消除凹角折角、256 字节 smoothstep LUT 重建锐利主体与 `#F6F6F3` 暖白贴纸边界）。
+  - `Sources/CatCursorCore/EllipsoidZBuffer.swift`：纯 Swift 原创 CPU 3D 正交解析椭球 Z-buffer 渲染内核（`204×168pt` → `408×336px` 2× 过采样预分配复用 `depth`/`parts`/`pixels`/EDT 工作缓冲、球体快路径与定向椭球 `(mU, mV, mD)` 通用解析求交、连续二次贝塞尔扫掠躯干/双耳/四肢/25 段尾巴、3D 头球表面五官/花纹着色与背面剔除、`Crease` 深度差立体分界线、两遍 `O(W×H)` 精确欧氏距离变换 EDT `#F6F6F3` 暖白贴纸边）。
   - `Sources/CatCursorCore/CatAppearance.swift`：4 套原创哑光贴纸配色方案（曜石黑 Obsidian 默认首位且为纯正炭黑 `#09090B` / `#040405` + `#EAB73C` 暖金大眼 + `#3F3F44` 细弧、暖橘虎斑、三花布偶、烟灰蓝猫，统一 `#F6F6F3` 暖白贴纸边）与 3 档尺寸预设（小 `1.20×` / 中 `1.55×` / 大 `1.85×`，贴纸边 `2.50pt / 2.90pt / 3.30pt`）。
   - `Sources/CatCursorCore/CatSkeleton.swift`：挺拔猫科 3D 骨架（舒展躯干与腹下负空间、抬高颈部、高耸尖耳、先水平后伸再高翘 `J` 形 10 段 2.5:1 锥形尾巴、3 段猫科 Z 字折线四肢、3D 球面切平面眼睛法线/切向量）、非对称 42%/58% 猫科步态曲线、蓄力回弹拍爪曲线、体积守恒挤压拉伸、耳朵微颤与 17 态（16 标准动作组 + `dragPounce`）姿态构建。
   - `Sources/CatCursorCore/DragYarnGeometry.swift`：纯数学、可单测的弹性毛线拖拽几何求解器（`DragYarnState` + `DragYarnGeometry`），解算前爪中点至鼠标热点的 `15pt` 回退目标或预览虚拟毛线球目标、随松紧度动态下垂的二次贝塞尔控制点及 `320×320pt` 安全内边距 `16pt` 限幅。
@@ -55,7 +55,7 @@
   - `Sources/MacCatCursor/App/`：`MacCatCursorApp.swift`（`MenuBarExtra` 含状态/权限引导/17 项动作预览/4 套配色与尺寸切换/跟随手感切换/「显示骨骼（Show bones）」开关）、`AppDelegate.swift`、`AppController.swift`（含 `UserDefaults` 持久化配色、尺寸与跟随手感，新装默认曜石黑与柔和弹簧，`showBones` 默认 `false`）。
   - `Sources/MacCatCursor/Input/GlobalEventMonitor.swift`：只读 `CGEventTap`（`.listenOnly`），支持点击/滚轮/拖拽扑伸，并可选尝试监听 `systemDefined` 音量键触发 `meow`（不支持时自动回退核心鼠标/滚轮掩码）；启动先用 `CGPreflightListenEventAccess()` 检测，未授权限时不弹窗并优雅降级至「基础跟随模式」。
   - `Sources/MacCatCursor/Overlay/`：`OverlayPanel.swift`（固定 `320×320pt` 无边框非激活置顶点击穿透 `NSPanel`）、`OverlayPanelManager.swift`（浮层平移与亚像素偏移拆分、多屏负坐标兼容、屏幕参数变更监听、三级 `CADisplayLink` / 睡眠 `Timer` 调度、`showBones` 即时重绘）。
-  - `Sources/MacCatCursor/Rendering/CatRendererView.swift`：`NSView` 透明视图，托管 macOS 14+ `CADisplayLink` 弱引用代理、预分配渲染缓冲、调用 `MetaballSilhouetteFilter` 裁切五层无内缝融合 CoreGraphics 哑光贴纸绘制（36% 地面参考基线、7 层叠印柔影、`stickerMask` 收敛精致 `#F6F6F3` 暖白贴纸边、`bodyMask` 内 100% 实心主色与零溢出斑纹、克制 `>= 1px` 遮挡弧、3D 球面切平面投影侧颜可见大圆眼、全特效 `#F6F6F3` 描边、`Drag yarn` 珊瑚红毛线曲线与毛线球，及 Layer 6 零离屏缓冲彩色骨骼调试覆盖层）。
+  - `Sources/MacCatCursor/Rendering/CatRendererView.swift`：`NSView` 透明视图，托管 macOS 14+ `CADisplayLink` 弱引用代理、调用 `EllipsoidZBufferRenderer` 输出 2× 过采样 premultiplied BGRA8888 `CGImage` 并合成 8 层叠印地面柔影（~16% 峰值透明度）、36% 地面参考基线、3D 矢量胡须、全特效 `#F6F6F3` 描边、`Drag yarn` 珊瑚红毛线曲线与毛线球，及顶层零离屏缓冲彩色骨骼调试覆盖层（`showBones`）。
   - `Tests/CatCursorCoreTests/MotionStateTests.swift`：`CatCursorCore` 单元测试套件。
   - `Resources/Info.plist` & `scripts/bundle-app.sh`：`.app` 打包配置（`LSUIElement = true`、`com.maccatcursor.app`）与支持固定签名 `IDENTITY` 及 `codesign --verify` 的构建脚本。
 - **明确禁区**：
