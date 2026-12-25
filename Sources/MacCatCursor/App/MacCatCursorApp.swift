@@ -8,15 +8,64 @@ struct MacCatCursorApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            Text(controller.statusText)
+            Text(controller.modeDiagnosticText)
+
+            Text(controller.tapStatusDiagnosticText)
+                .font(.caption)
                 .foregroundStyle(.secondary)
 
-            if !controller.isFullInteractive {
-                Text("当前无输入监控权限，仅开启基础跟随与轻抚/晕倒手势")
+            Text(controller.lastEventDiagnosticText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            if let recentActions = controller.recentActionsDiagnosticText {
+                Text(recentActions)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if let failureReason = controller.failureReasonDiagnosticText {
+                Text("原因：\(failureReason)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            if let crossCheck = controller.crossCheckDiagnosticText {
+                Text(crossCheck)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+
+            Text(controller.statusText)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+
+            if let previewAction = controller.previewAction {
+                Divider()
+
+                Text("预览锁定中：真实鼠标动作已暂停")
                     .font(.caption)
                     .foregroundStyle(.secondary)
 
-                Button("申请输入监控权限…") {
+                Button("停止预览「\(previewAction.displayName)」（恢复鼠标互动）") {
+                    controller.selectPreviewAction(nil)
+                }
+            }
+
+            if !controller.isFullInteractive {
+                Divider()
+
+                if controller.needsRelaunchHint {
+                    Text("若已在「系统设置 → 隐私与安全性 → 输入监控」勾选仍未生效，macOS 需退出并重开应用；重编请用固定签名。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("当前无输入监控权限，仅开启基础跟随与轻抚/晕倒手势；源码重编建议用 IDENTITY=\"MacCatCursor Dev\" 固定签名。")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+
+                Button("申请权限 / 打开输入监控设置…") {
                     controller.requestInputMonitoringPermission()
                 }
             }

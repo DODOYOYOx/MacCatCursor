@@ -90,6 +90,7 @@
 │   │   ├── CatSkeleton.swift        # 3D 骨架、10 段物理尾巴、非对称步态与 17 态姿态构建
 │   │   ├── DragYarnGeometry.swift   # 弹性毛线拖拽二次贝塞尔几何与 320pt 安全限幅
 │   │   ├── EllipsoidZBuffer.swift   # 纯 Swift CPU 3D 正交解析椭球 Z-buffer、Crease 与 EDT 贴纸边
+│   │   ├── InputEventQueue.swift    # 合并高频 mouseMoved、优先保留离散鼠标动作的无锁桥接队列
 │   │   ├── Math3D.swift             # 3D 向量、0.36 rad 正交投影、2-Bone 解析 IK 与安全数学
 │   │   └── MotionState.swift        # 状态机、临界阻尼弹簧、0.5s ZCR 摇晃、级联延迟与三级节能
 │   └── MacCatCursor/
@@ -98,7 +99,7 @@
 │       │   ├── AppDelegate.swift
 │       │   └── MacCatCursorApp.swift
 │       ├── Input/
-│       │   └── GlobalEventMonitor.swift  # 只读 CGEventTap 与权限降级桥接
+│       │   └── GlobalEventMonitor.swift  # 只读 CGEventTap、实时诊断面板状态与权限降级桥接
 │       ├── Overlay/
 │       │   ├── OverlayPanel.swift
 │       │   └── OverlayPanelManager.swift
@@ -149,7 +150,8 @@ IDENTITY="MacCatCursor Dev" ./scripts/bundle-app.sh
 open dist/MacCatCursor.app
 ```
 
-### 4. 权限降级说明
+### 4. 权限降级与实时诊断面板
 
 - 应用不会在启动时强制弹窗请求隐私权限；若未授予「系统设置 → 隐私与安全性 → 输入监控」权限，将自动以**基础跟随模式**运行（仍支持 3D 跟随、坐睡演化、轻抚呼噜、狂晃晕倒及全部菜单栏动作预览）。
-- 如需开启全局点击拍爪与滚轮打滚，在菜单栏点击「申请输入监控权限…」，授权后点击「重新检测权限」即可热切换为**完整互动模式**。
+- **菜单栏实时诊断面板**：菜单顶部实时展示当前模式（`完整互动模式` / `基础跟随模式（原因）`）、`CGEventTap` 状态（`active` / `disabled` 含超时重启用次数 / `permission denied` / `create failed`）、最近一次捕获的鼠标动作类型与时间（如 `Left click`、`Right click`、`Other/Middle click`、`Scroll`、`Drag`），以及「停止预览」快捷入口（防止预览态锁定忽略真实鼠标输入）。
+- **热切换与重编签名**：在菜单栏点击「申请权限 / 打开输入监控设置…」，授权后系统返回激活或自动轮询/点击「重新检测权限」即可尝试热切换为**完整互动模式**；若 macOS 对当前进程缓存旧权限状态，需按提示退出并重新打开应用。使用源码重新打包时，请通过 `IDENTITY="<证书名>" ./scripts/bundle-app.sh` 固定签名，避免 ad-hoc 重签导致 CDHash 变化而使输入监控授权失效。

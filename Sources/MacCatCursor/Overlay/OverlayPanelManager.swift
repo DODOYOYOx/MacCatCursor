@@ -9,6 +9,7 @@ import QuartzCore
 final class OverlayPanelManager {
     var onRefreshTierChange: ((RefreshTier) -> Void)?
     var onInteractionModeChange: ((GlobalInteractionMode) -> Void)?
+    var onDiagnosticsChange: ((GlobalMonitorDiagnostics) -> Void)?
     var onPreviewActionChange: ((ActionPreviewKind?) -> Void)?
 
     private let panel: OverlayPanel
@@ -54,6 +55,9 @@ final class OverlayPanelManager {
         self.eventMonitor.onModeChange = { [weak self] mode in
             self?.onInteractionModeChange?(mode)
         }
+        self.eventMonitor.onDiagnosticsChange = { [weak self] diagnostics in
+            self?.onDiagnosticsChange?(diagnostics)
+        }
     }
 
     func start() {
@@ -62,6 +66,7 @@ final class OverlayPanelManager {
 
         observeScreenChanges()
         _ = eventMonitor.startIfAuthorized()
+        onDiagnosticsChange?(eventMonitor.diagnostics)
         motionState.snap(to: NSEvent.mouseLocation)
         applyPoseToPanelAndView(motionState.pose)
 
@@ -162,14 +167,14 @@ final class OverlayPanelManager {
     // MARK: - Frame & 3-Tier Power Scheduling
 
     private func handleIncomingTapEvents() {
+        let events = eventMonitor.drainEvents()
         guard isVisible, !isPaused else {
-            _ = eventMonitor.drainEvents()
             return
         }
-        let events = eventMonitor.drainEvents()
         guard !events.isEmpty else { return }
 
-        if motionState.refreshTier == .sleeping {
+        let previousTier = motionState.refreshTier
+        if previousTier == .sleeping {
             let result = motionState.pollSleep(
                 mouseLocation: NSEvent.mouseLocation,
                 deltaTime: 0,
@@ -182,8 +187,10 @@ final class OverlayPanelManager {
             }
         } else {
             motionState.enqueueInputEvents(events)
-            if motionState.refreshTier != .active {
+            if motionState.refreshTier == .active && previousTier != .active {
                 enterDisplayLinkLoop(tier: .active)
+                let pose = motionState.stepActive(mouseLocation: NSEvent.mouseLocation, deltaTime: 1.0 / 60.0)
+                applyPoseToPanelAndView(pose)
             }
         }
     }

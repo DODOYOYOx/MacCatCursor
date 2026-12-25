@@ -20,6 +20,7 @@ final class AppController {
     private(set) var showBones = false
     private(set) var refreshTier: RefreshTier = .active
     private(set) var interactionMode: GlobalInteractionMode = .basicFollow
+    private(set) var monitorDiagnostics = GlobalMonitorDiagnostics()
     private(set) var previewAction: ActionPreviewKind?
     private(set) var selectedPalette: CatPaletteID
     private(set) var selectedSize: CatSizePreset
@@ -49,6 +50,10 @@ final class AppController {
         self.overlayManager.onInteractionModeChange = { [weak self] mode in
             self?.interactionMode = mode
         }
+        self.overlayManager.onDiagnosticsChange = { [weak self] diagnostics in
+            self?.monitorDiagnostics = diagnostics
+            self?.interactionMode = diagnostics.mode
+        }
         self.overlayManager.onPreviewActionChange = { [weak self] preview in
             self?.previewAction = preview
         }
@@ -76,6 +81,35 @@ final class AppController {
 
     var isFullInteractive: Bool {
         interactionMode == .fullInteractive
+    }
+
+    var modeDiagnosticText: String {
+        monitorDiagnostics.modeSummaryText
+    }
+
+    var tapStatusDiagnosticText: String {
+        monitorDiagnostics.tapStatusSummaryText
+    }
+
+    var lastEventDiagnosticText: String {
+        monitorDiagnostics.lastEventSummaryText
+    }
+
+    var recentActionsDiagnosticText: String? {
+        guard monitorDiagnostics.recentActionLabels.count > 1 else { return nil }
+        return "最近动作：\(monitorDiagnostics.recentActionLabels.joined(separator: " · "))"
+    }
+
+    var failureReasonDiagnosticText: String? {
+        monitorDiagnostics.lastFailureReason
+    }
+
+    var crossCheckDiagnosticText: String? {
+        monitorDiagnostics.nseventCrossCheckStatus
+    }
+
+    var needsRelaunchHint: Bool {
+        monitorDiagnostics.needsRelaunchHint
     }
 
     func startOverlayIfNeeded() {

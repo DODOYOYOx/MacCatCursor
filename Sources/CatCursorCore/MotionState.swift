@@ -1049,18 +1049,37 @@ public struct MotionState: Sendable {
         events: [CatInputEvent] = []
     ) -> SleepPollResult {
         let dt = max(deltaTime, 0)
-        if !events.isEmpty {
-            enqueueInputEvents(events)
-            refreshTier = .active
-            return SleepPollResult(shouldWake: true, wakeReason: .inputEvent)
-        }
-
         let safeMouse = CGPoint(
             x: mouseLocation.x.isFinite ? mouseLocation.x : lastMouseLocation.x,
             y: mouseLocation.y.isFinite ? mouseLocation.y : lastMouseLocation.y
         )
         let mouseDelta = hypot(safeMouse.x - lastMouseLocation.x, safeMouse.y - lastMouseLocation.y)
-        if mouseDelta > configuration.movementDetectionEpsilon {
+        let hasCursorMoved = mouseDelta > configuration.movementDetectionEpsilon
+
+        let hasWakeInputEvent = events.contains { event in
+            switch event {
+            case .leftClick, .rightClick, .otherClick, .scroll, .mouseDragged, .meow:
+                return true
+            case .mouseMoved, .mouseUp:
+                return false
+            }
+        }
+
+        if hasWakeInputEvent && previewAction == nil {
+            enqueueInputEvents(events)
+            if hasCursorMoved {
+                lastMouseLocation = safeMouse
+            }
+            wakeFromStationaryIfNeeded(allowWakeUpTransition: actionQueue.isEmpty && activeAction == nil && !isDragPounceActive)
+            refreshTier = .active
+            return SleepPollResult(shouldWake: true, wakeReason: .inputEvent)
+        }
+
+        if events.contains(.mouseUp) && previewAction == nil {
+            clearDragState()
+        }
+
+        if hasCursorMoved {
             lastMouseLocation = safeMouse
             wakeFromStationaryIfNeeded(allowWakeUpTransition: true)
             refreshTier = .active

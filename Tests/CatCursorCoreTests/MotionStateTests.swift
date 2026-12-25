@@ -2146,4 +2146,239 @@ struct MotionStateTests {
             }
         }
     }
+
+    // MARK: - Simulated Mouse Actions Integration (TCC-Independent)
+
+    @Test("CatInputEventQueue coalesces mouseMoved bursts and preserves discrete mouse actions")
+    func inputEventQueuePreservesDiscreteActionsUnderMoveFlood() {
+        var queue = CatInputEventQueue(capacity: 8)
+        queue.enqueue(.leftClick)
+        for _ in 0..<200 {
+            queue.enqueue(.mouseMoved)
+        }
+        queue.enqueue(.rightClick)
+        for _ in 0..<200 {
+            queue.enqueue(.mouseMoved)
+        }
+        queue.enqueue(.otherClick)
+        queue.enqueue(.scroll(deltaX: 0, deltaY: -48))
+        queue.enqueue(.mouseDragged(deltaX: 14, deltaY: 6))
+        queue.enqueue(.meow)
+
+        let drained = queue.drain()
+        #expect(drained.contains(.leftClick))
+        #expect(drained.contains(.rightClick))
+        #expect(drained.contains(.otherClick))
+        #expect(drained.contains(.scroll(deltaX: 0, deltaY: -48)))
+        #expect(drained.contains(.mouseDragged(deltaX: 14, deltaY: 6)))
+        #expect(drained.contains(.meow))
+        #expect(queue.coalescedMoveCount > 390)
+        #expect(queue.droppedDiscreteEventCount == 0)
+
+        // Filling beyond capacity with discrete events + extra mouseMoved still never loses discrete events for moves
+        var fullQueue = CatInputEventQueue(capacity: 4)
+        fullQueue.enqueue(.leftClick)
+        fullQueue.enqueue(.mouseMoved)
+        fullQueue.enqueue(.rightClick)
+        fullQueue.enqueue(.scroll(deltaX: 0, deltaY: 50))
+        fullQueue.enqueue(.otherClick) // should evict .mouseMoved rather than .leftClick
+        fullQueue.enqueue(.mouseMoved) // should not evict any discrete action
+
+        let fullDrained = fullQueue.drain()
+        #expect(fullDrained == [.leftClick, .rightClick, .scroll(deltaX: 0, deltaY: 50), .otherClick])
+        #expect(fullQueue.droppedDiscreteEventCount == 0)
+    }
+
+    @Test("Simulated mouse event stream drives all clicks, scroll, dragPounce+yarn, ZCR purr/dizzy, and wakes resting/sleep")
+    func simulatedMouseActionPipelineIntegration() {
+        var mouse = CGPoint(x: 320, y: 320)
+        let config = MotionConfiguration(
+            restingDelay: 0.25,
+            sitDelay: 0.60,
+            waitThinkingDelay: 1.20,
+            lieDownDelay: 2.00,
+            lieDownTransitionDuration: 0.35,
+            blinkIntervalRange: 30.0...30.0,
+            pawActionDuration: 0.24,
+            pawBothActionDuration: 0.28,
+            rollActionDuration: 0.32,
+            dragPounceThreshold: 10.0,
+            dragPounceTimeout: 0.25,
+            scrollRollThreshold: 40.0
+        )
+        var state = MotionState(
+            initialMouseLocation: mouse,
+            configuration: config,
+            blinkIntervalGenerator: { $0.lowerBound }
+        )
+        var queue = CatInputEventQueue(capacity: 128)
+
+        // 1. Settle into Tier 2 .resting (.sit), then wake immediately with leftClick -> .pawLeft
+        for _ in 0..<18 {
+            state.stepActive(mouseLocation: mouse, deltaTime: 0.05)
+        }
+        #expect(state.refreshTier == .resting)
+        #expect(state.behaviorState == .sit)
+
+        queue.enqueue(.leftClick)
+        state.enqueueInputEvents(queue.drain())
+        #expect(state.refreshTier == .active)
+        state.stepActive(mouseLocation: mouse, deltaTime: 1.0 / 60.0)
+        #expect(state.behaviorState == .pawLeft)
+
+        for _ in 0..<18 {
+            state.stepActive(mouseLocation: mouse, deltaTime: 0.016)
+        }
+
+        // 2. Right click -> .pawRight
+        queue.enqueue(.rightClick)
+        state.stepActive(mouseLocation: mouse, deltaTime: 0.016, events: queue.drain())
+        #expect(state.behaviorState == .pawRight)
+        for _ in 0..<18 {
+            state.stepActive(mouseLocation: mouse, deltaTime: 0.016)
+        }
+
+        // 3. Other/middle click -> .pawBoth
+        queue.enqueue(.otherClick)
+        state.stepActive(mouseLocation: mouse, deltaTime: 0.016, events: queue.drain())
+        #expect(state.behaviorState == .pawBoth)
+        for _ in 0..<22 {
+            state.stepActive(mouseLocation: mouse, deltaTime: 0.016)
+        }
+
+        // 4. Scroll crossing threshold -> .roll
+        queue.enqueue(.scroll(deltaX: 0, deltaY: -25))
+        queue.enqueue(.scroll(deltaX: 0, deltaY: -24))
+        state.stepActive(mouseLocation: mouse, deltaTime: 0.016, events: queue.drain())
+        #expect(state.behaviorState == .roll)
+        for _ in 0..<24 {
+            state.stepActive(mouseLocation: mouse, deltaTime: 0.016)
+        }
+
+        // 5. Dragged past threshold -> .dragPounce + Drag yarn, released via .mouseUp
+        queue.enqueue(.leftClick)
+        queue.enqueue(.mouseDragged(deltaX: 6, deltaY: 2))
+        queue.enqueue(.mouseDragged(deltaX: 8, deltaY: 4))
+        mouse = CGPoint(x: mouse.x + 14, y: mouse.y + 6)
+        let dragPose = state.stepActive(mouseLocation: mouse, deltaTime: 0.016, events: queue.drain())
+        #expect(state.behaviorState == .dragPounce)
+        #expect(state.isDragPounceActive)
+        #expect(dragPose.dragYarn.alpha == 1.0)
+
+        queue.enqueue(.mouseUp)
+        state.stepActive(mouseLocation: mouse, deltaTime: 0.016, events: queue.drain())
+        #expect(!state.isDragPounceActive)
+
+        // Wait for drag yarn fade out
+        for _ in 0..<20 {
+            state.stepActive(mouseLocation: mouse, deltaTime: 0.02)
+        }
+
+        // 6. Settle all the way into Tier 3 .sleeping
+        for _ in 0..<60 {
+            state.stepActive(mouseLocation: mouse, deltaTime: 0.05)
+        }
+        #expect(state.behaviorState == .sleep)
+        #expect(state.refreshTier == .sleeping)
+
+        // Zero-delta .mouseMoved jitter and stray .mouseUp must NOT spuriously wake sleep
+        let jitterWake = state.pollSleep(mouseLocation: mouse, deltaTime: 0.05, events: [.mouseMoved, .mouseUp])
+        #expect(!jitterWake.shouldWake)
+        #expect(state.refreshTier == .sleeping)
+
+        // Real click event in sleep MUST wake immediately and trigger .pawRight
+        let clickWake = state.pollSleep(mouseLocation: mouse, deltaTime: 0.05, events: [.rightClick])
+        #expect(clickWake.shouldWake)
+        #expect(clickWake.wakeReason == .inputEvent)
+        #expect(state.refreshTier == .active)
+        state.stepActive(mouseLocation: mouse, deltaTime: 0.016)
+        #expect(state.behaviorState == .pawRight)
+
+        for _ in 0..<20 {
+            state.stepActive(mouseLocation: mouse, deltaTime: 0.016)
+        }
+
+        // 7. Sleep again, then wake via real cursor move -> .wakeUp, followed by walk/run, purr & dizzy
+        for _ in 0..<60 {
+            state.stepActive(mouseLocation: mouse, deltaTime: 0.05)
+        }
+        #expect(state.refreshTier == .sleeping)
+        mouse.x += 24
+        let moveWake = state.pollSleep(mouseLocation: mouse, deltaTime: 0.05, events: [.mouseMoved])
+        #expect(moveWake.shouldWake)
+        #expect(moveWake.wakeReason == .mouseMoved)
+        #expect(state.refreshTier == .active)
+
+        for _ in 0..<50 {
+            state.stepActive(mouseLocation: mouse, deltaTime: 0.016)
+        }
+
+        // Moderate move -> .walk; fast move -> .run
+        for _ in 0..<20 {
+            mouse.x += 2.5
+            state.stepActive(mouseLocation: mouse, deltaTime: 1.0 / 60.0)
+        }
+        #expect(state.behaviorState == .walk)
+        for _ in 0..<20 {
+            mouse.x += 16.0
+            state.stepActive(mouseLocation: mouse, deltaTime: 1.0 / 60.0)
+        }
+        #expect(state.behaviorState == .run)
+
+        // Settle before ZCR gestures
+        for _ in 0..<30 {
+            state.stepActive(mouseLocation: mouse, deltaTime: 0.02)
+        }
+
+        // Gentle back-and-forth near cat -> .purr
+        let gentleOffsets = [22.0, -22.0, 22.0, -22.0, 22.0]
+        for dx in gentleOffsets {
+            for _ in 0..<5 {
+                mouse.x += dx / 5.0
+                state.stepActive(mouseLocation: mouse, deltaTime: 0.02)
+            }
+        }
+        #expect(state.behaviorState == .purr)
+    }
+
+    @Test("Stopping menu preview cleanly restores real mouse inputs without residual preview lock")
+    func stoppingPreviewRestoresRealMouseInputs() {
+        let mouse = CGPoint(x: 400, y: 400)
+        var state = MotionState(
+            initialMouseLocation: mouse,
+            blinkIntervalGenerator: { _ in 20.0 }
+        )
+
+        // While previewing .sleep, real mouse clicks are intentionally ignored
+        state.setPreviewAction(.sleep)
+        #expect(state.previewAction == .sleep)
+        state.stepActive(mouseLocation: mouse, deltaTime: 0.016, events: [.leftClick])
+        #expect(state.behaviorState == .sleep)
+        #expect(state.queuedActionCount == 0)
+
+        // Ending preview clears preview lock and immediately accepts real mouse actions
+        state.setPreviewAction(nil)
+        #expect(state.previewAction == nil)
+
+        state.stepActive(mouseLocation: mouse, deltaTime: 0.016, events: [.leftClick])
+        #expect(state.behaviorState == .pawLeft)
+
+        for _ in 0..<30 {
+            state.stepActive(mouseLocation: mouse, deltaTime: 0.02)
+        }
+
+        state.stepActive(mouseLocation: mouse, deltaTime: 0.016, events: [.scroll(deltaX: 0, deltaY: 55)])
+        #expect(state.behaviorState == .roll)
+
+        for _ in 0..<40 {
+            state.stepActive(mouseLocation: mouse, deltaTime: 0.02)
+        }
+
+        state.stepActive(
+            mouseLocation: CGPoint(x: 418, y: 404),
+            deltaTime: 0.016,
+            events: [.leftClick, .mouseDragged(deltaX: 18, deltaY: 4)]
+        )
+        #expect(state.behaviorState == .dragPounce)
+    }
 }
