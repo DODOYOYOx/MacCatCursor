@@ -2,14 +2,18 @@ import AppKit
 import CatCursorCore
 import QuartzCore
 
-/// Coordinates the transparent click-through `OverlayPanel`, `CatRendererView`,
-/// `MotionState`, power-saving idle polling, and display reconfiguration events.
+/// Coordinates the fixed `320×320pt` transparent click-through `OverlayPanel`,
+/// `CatRendererView`, `MotionState`, `GlobalEventMonitor`, 3-tier dynamic refresh scheduling,
+/// and display reconfiguration events.
 @MainActor
 final class OverlayPanelManager {
-    var onActivityModeChange: ((MotionActivityMode) -> Void)?
+    var onRefreshTierChange: ((RefreshTier) -> Void)?
+    var onInteractionModeChange: ((GlobalInteractionMode) -> Void)?
+    var onPreviewActionChange: ((ActionPreviewKind?) -> Void)?
 
     private let panel: OverlayPanel
     private let rendererView: CatRendererView
+    private let eventMonitor: GlobalEventMonitor
     private var motionState: MotionState
 
     private var isStarted = false
@@ -18,22 +22,30 @@ final class OverlayPanelManager {
 
     private var lastPanelOrigin: CGPoint?
     private var lastActiveTimestamp: CFTimeInterval?
-    private var lastIdlePollTimestamp: CFTimeInterval?
-    private var idlePollTimer: Timer?
+    private var lastSleepPollTimestamp: CFTimeInterval?
+    private var sleepPollTimer: Timer?
     private var screenObserver: NSObjectProtocol?
 
-    private let idlePollInterval: TimeInterval = 0.08
+    private let sleepPollInterval: TimeInterval = 0.12
 
-    init() {
+    init(palette: CatPaletteID, sizePreset: CatSizePreset) {
         let size = OverlayPanel.defaultSize
         self.panel = OverlayPanel(size: size)
         self.rendererView = CatRendererView(frame: NSRect(origin: .zero, size: size))
+        self.eventMonitor = GlobalEventMonitor()
         self.motionState = MotionState(initialMouseLocation: NSEvent.mouseLocation)
 
-        panel.contentView = rendererView
+        self.rendererView.updateAppearance(palette: palette, size: sizePreset)
+        self.panel.contentView = rendererView
 
-        rendererView.onDisplayLinkTick = { [weak self] timestamp in
+        self.rendererView.onDisplayLinkTick = { [weak self] timestamp in
             self?.handleActiveFrame(timestamp: timestamp)
+        }
+        self.eventMonitor.onEventsAvailable = { [weak self] in
+            self?.handleIncomingTapEvents()
+        }
+        self.eventMonitor.onModeChange = { [weak self] mode in
+            self?.onInteractionModeChange?(mode)
         }
     }
 
@@ -42,15 +54,47 @@ final class OverlayPanelManager {
         isStarted = true
 
         observeScreenChanges()
+        _ = eventMonitor.startIfAuthorized()
         motionState.snap(to: NSEvent.mouseLocation)
         applyPoseToPanelAndView(motionState.pose)
 
         if isVisible {
             panel.orderFrontRegardless()
             if !isPaused {
-                enterActiveLoop()
+                enterDisplayLinkLoop(tier: .active)
             }
         }
+    }
+
+    func updateAppearance(palette: CatPaletteID, size: CatSizePreset) {
+        rendererView.updateAppearance(palette: palette, size: size)
+    }
+
+    func setPreviewAction(_ preview: ActionPreviewKind?) {
+        motionState.setPreviewAction(preview)
+        onPreviewActionChange?(motionState.previewAction)
+
+        if preview != nil {
+            if !isVisible {
+                setVisible(true)
+            }
+            if isPaused {
+                isPaused = false
+            }
+            enterDisplayLinkLoop(tier: .active)
+            let pose = motionState.stepActive(mouseLocation: NSEvent.mouseLocation, deltaTime: 1.0 / 60.0)
+            applyPoseToPanelAndView(pose)
+        } else if isVisible && !isPaused {
+            enterDisplayLinkLoop(tier: .active)
+        }
+    }
+
+    func recheckPermission() -> GlobalInteractionMode {
+        eventMonitor.recheckPermissionAndStart()
+    }
+
+    func requestInputMonitoringPermission() {
+        eventMonitor.requestInputMonitoringPermission()
     }
 
     func setPaused(_ paused: Bool) {
@@ -64,7 +108,7 @@ final class OverlayPanelManager {
 
         if isVisible {
             panel.orderFrontRegardless()
-            enterActiveLoop()
+            enterDisplayLinkLoop(tier: .active)
         }
     }
 
@@ -83,12 +127,13 @@ final class OverlayPanelManager {
         panel.orderFrontRegardless()
 
         if !isPaused {
-            enterActiveLoop()
+            enterDisplayLinkLoop(tier: .active)
         }
     }
 
     func shutdown() {
         stopAllTimersAndDisplayLink()
+        eventMonitor.stop()
         if let observer = screenObserver {
             NotificationCenter.default.removeObserver(observer)
             screenObserver = nil
@@ -96,7 +141,34 @@ final class OverlayPanelManager {
         panel.orderOut(nil)
     }
 
-    // MARK: - Frame & Idle Scheduling
+    // MARK: - Frame & 3-Tier Power Scheduling
+
+    private func handleIncomingTapEvents() {
+        guard isVisible, !isPaused else {
+            _ = eventMonitor.drainEvents()
+            return
+        }
+        let events = eventMonitor.drainEvents()
+        guard !events.isEmpty else { return }
+
+        if motionState.refreshTier == .sleeping {
+            let result = motionState.pollSleep(
+                mouseLocation: NSEvent.mouseLocation,
+                deltaTime: 0,
+                events: events
+            )
+            if result.shouldWake {
+                enterDisplayLinkLoop(tier: .active)
+                let pose = motionState.stepActive(mouseLocation: NSEvent.mouseLocation, deltaTime: 1.0 / 60.0)
+                applyPoseToPanelAndView(pose)
+            }
+        } else {
+            motionState.enqueueInputEvents(events)
+            if motionState.refreshTier != .active {
+                enterDisplayLinkLoop(tier: .active)
+            }
+        }
+    }
 
     private func handleActiveFrame(timestamp: CFTimeInterval) {
         guard isVisible, !isPaused else {
@@ -113,42 +185,51 @@ final class OverlayPanelManager {
         }
         lastActiveTimestamp = now
 
-        let previousMode = motionState.activityMode
-        let pose = motionState.stepActive(mouseLocation: NSEvent.mouseLocation, deltaTime: dt)
+        let previousTier = motionState.refreshTier
+        let pendingEvents = eventMonitor.drainEvents()
+        let pose = motionState.stepActive(
+            mouseLocation: NSEvent.mouseLocation,
+            deltaTime: dt,
+            events: pendingEvents
+        )
         applyPoseToPanelAndView(pose)
 
-        if motionState.activityMode == .idle {
-            if previousMode != .idle {
-                onActivityModeChange?(.idle)
+        let newTier = motionState.refreshTier
+        if newTier != previousTier {
+            onRefreshTierChange?(newTier)
+            switch newTier {
+            case .active, .resting:
+                rendererView.setDisplayLinkTier(newTier)
+            case .sleeping:
+                enterSleepPolling()
             }
-            enterIdlePolling()
         }
     }
 
-    private func enterActiveLoop() {
-        stopIdleTimer()
+    private func enterDisplayLinkLoop(tier: RefreshTier) {
+        stopSleepTimer()
         lastActiveTimestamp = CACurrentMediaTime()
-        onActivityModeChange?(.active)
-        rendererView.startDisplayLink()
+        onRefreshTierChange?(tier)
+        rendererView.startDisplayLink(tier: tier)
     }
 
-    private func enterIdlePolling() {
+    private func enterSleepPolling() {
         rendererView.pauseDisplayLink()
         lastActiveTimestamp = nil
-        lastIdlePollTimestamp = CACurrentMediaTime()
+        lastSleepPollTimestamp = CACurrentMediaTime()
 
-        guard idlePollTimer == nil else { return }
-        let timer = Timer(timeInterval: idlePollInterval, repeats: true) { [weak self] _ in
+        guard sleepPollTimer == nil else { return }
+        let timer = Timer(timeInterval: sleepPollInterval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated {
-                self?.handleIdleTimerTick()
+                self?.handleSleepTimerTick()
             }
         }
-        timer.tolerance = 0.02
+        timer.tolerance = 0.03
         RunLoop.main.add(timer, forMode: .common)
-        idlePollTimer = timer
+        sleepPollTimer = timer
     }
 
-    private func handleIdleTimerTick() {
+    private func handleSleepTimerTick() {
         guard isVisible, !isPaused else {
             stopAllTimersAndDisplayLink()
             return
@@ -156,30 +237,36 @@ final class OverlayPanelManager {
 
         let now = CACurrentMediaTime()
         let dt: TimeInterval
-        if let last = lastIdlePollTimestamp {
+        if let last = lastSleepPollTimestamp {
             dt = max(0, now - last)
         } else {
-            dt = idlePollInterval
+            dt = sleepPollInterval
         }
-        lastIdlePollTimestamp = now
+        lastSleepPollTimestamp = now
 
-        let result = motionState.pollIdle(mouseLocation: NSEvent.mouseLocation, deltaTime: dt)
+        let pendingEvents = eventMonitor.drainEvents()
+        let result = motionState.pollSleep(
+            mouseLocation: NSEvent.mouseLocation,
+            deltaTime: dt,
+            events: pendingEvents
+        )
+        applyPoseToPanelAndView(motionState.pose)
+
         if result.shouldWake {
-            enterActiveLoop()
-            // Perform an immediate step so wake-on-blink or wake-on-move draws without a one-frame delay.
+            enterDisplayLinkLoop(tier: .active)
             let pose = motionState.stepActive(mouseLocation: NSEvent.mouseLocation, deltaTime: 1.0 / 60.0)
             applyPoseToPanelAndView(pose)
         }
     }
 
-    private func stopIdleTimer() {
-        idlePollTimer?.invalidate()
-        idlePollTimer = nil
-        lastIdlePollTimestamp = nil
+    private func stopSleepTimer() {
+        sleepPollTimer?.invalidate()
+        sleepPollTimer = nil
+        lastSleepPollTimestamp = nil
     }
 
     private func stopAllTimersAndDisplayLink() {
-        stopIdleTimer()
+        stopSleepTimer()
         rendererView.stopDisplayLink()
         lastActiveTimestamp = nil
     }
@@ -191,8 +278,7 @@ final class OverlayPanelManager {
         let halfWidth = size.width * 0.5
         let halfHeight = size.height * 0.5
 
-        // Round origin without clamping >= 0 so secondary screens with negative
-        // coordinates work identically to the primary display.
+        // Round origin without clamping >= 0 so secondary displays with negative coordinates work seamlessly.
         let snappedOrigin = CGPoint(
             x: round(pose.position.x - halfWidth),
             y: round(pose.position.y - halfHeight)
@@ -236,7 +322,7 @@ final class OverlayPanelManager {
 
         if !isPaused {
             rendererView.rebuildDisplayLinkIfRunning()
-            enterActiveLoop()
+            enterDisplayLinkLoop(tier: .active)
         }
     }
 }

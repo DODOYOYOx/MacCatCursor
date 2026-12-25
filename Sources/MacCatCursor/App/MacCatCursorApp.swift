@@ -1,3 +1,4 @@
+import CatCursorCore
 import SwiftUI
 
 @main
@@ -10,6 +11,20 @@ struct MacCatCursorApp: App {
             Text(controller.statusText)
                 .foregroundStyle(.secondary)
 
+            if !controller.isFullInteractive {
+                Text("当前无输入监控权限，仅开启基础跟随与轻抚/晕倒手势")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+
+                Button("申请输入监控权限…") {
+                    controller.requestInputMonitoringPermission()
+                }
+            }
+
+            Button("重新检测权限") {
+                controller.recheckPermission()
+            }
+
             Divider()
 
             Button(controller.isPaused ? "恢复跟随" : "暂停跟随") {
@@ -19,6 +34,57 @@ struct MacCatCursorApp: App {
 
             Button(controller.isVisible ? "隐藏浮层" : "显示浮层") {
                 controller.toggleVisibility()
+            }
+
+            Divider()
+
+            Menu("动作预览") {
+                ForEach(ActionPreviewKind.allCases) { action in
+                    Button {
+                        controller.selectPreviewAction(action)
+                    } label: {
+                        if controller.previewAction == action {
+                            Label(action.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(action.displayName)
+                        }
+                    }
+                }
+
+                Divider()
+
+                Button("停止预览（恢复跟随）") {
+                    controller.selectPreviewAction(nil)
+                }
+                .disabled(controller.previewAction == nil)
+            }
+
+            Menu("外观配色") {
+                ForEach(CatPaletteID.allCases) { palette in
+                    Button {
+                        controller.selectPalette(palette)
+                    } label: {
+                        if controller.selectedPalette == palette {
+                            Label(palette.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(palette.displayName)
+                        }
+                    }
+                }
+            }
+
+            Menu("小猫尺寸") {
+                ForEach(CatSizePreset.allCases) { size in
+                    Button {
+                        controller.selectSize(size)
+                    } label: {
+                        if controller.selectedSize == size {
+                            Label(size.displayName, systemImage: "checkmark")
+                        } else {
+                            Text(size.displayName)
+                        }
+                    }
+                }
             }
 
             Divider()
