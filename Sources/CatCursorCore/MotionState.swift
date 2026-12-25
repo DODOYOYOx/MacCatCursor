@@ -1556,7 +1556,7 @@ public struct MotionState: Sendable {
         case .dragPounce, .stretch:
             targetSquash = 1.07
         case .sit:
-            targetSquash = 0.97
+            targetSquash = 1.0
         default:
             targetSquash = 1.0
         }
@@ -2000,7 +2000,7 @@ public struct MotionState: Sendable {
         let toMouse = CGPoint(x: mouseLocation.x - position.x, y: mouseLocation.y - position.y)
         let len = hypot(toMouse.x, toMouse.y)
         let dir = len > 0.01 ? Vec3(x: toMouse.x / len, y: toMouse.y / len, z: 0) : Vec3(x: cos(bodyYaw), y: sin(bodyYaw), z: 0)
-        let basePos = dir * 18.0 + Vec3(x: 0, y: 0, z: 21.0)
+        let basePos = dir * 32.0 + Vec3(x: 0, y: 0, z: 36.0)
         particles.append(
             CatParticle(
                 kind: .pawSpark,
@@ -2026,7 +2026,7 @@ public struct MotionState: Sendable {
                 particles.append(
                     CatParticle(
                         kind: .sleepZ,
-                        position: Vec3(x: 10.5 * cos(headYaw), y: 10.5 * sin(headYaw), z: 22.0),
+                        position: Vec3(x: 18.0 * cos(headYaw), y: 18.0 * sin(headYaw), z: 36.0),
                         progress: 0,
                         scale: tierScale,
                         alpha: 1.0,
@@ -2040,11 +2040,11 @@ public struct MotionState: Sendable {
                 particleSpawnTimer = 0
                 let sideSign = (particleSpawnIndex % 2 == 0) ? 1.0 : -1.0
                 particleSpawnIndex += 1
-                let headSide = Vec3(x: -sin(headYaw), y: cos(headYaw), z: 0) * (12.0 * sideSign)
+                let headSide = Vec3(x: -sin(headYaw), y: cos(headYaw), z: 0) * (24.0 * sideSign)
                 particles.append(
                     CatParticle(
                         kind: .heart,
-                        position: headSide + Vec3(x: 0, y: 0, z: 30.0),
+                        position: headSide + Vec3(x: 0, y: 0, z: 50.0),
                         progress: 0,
                         scale: 0.95,
                         alpha: 1.0,
@@ -2061,7 +2061,7 @@ public struct MotionState: Sendable {
                     particles.append(
                         CatParticle(
                             kind: .star,
-                            position: Vec3(x: cos(angle) * 15.5, y: sin(angle) * 15.5, z: 32.0),
+                            position: Vec3(x: cos(angle) * 28.0, y: sin(angle) * 28.0, z: 56.0),
                             progress: 0,
                             scale: 0.92,
                             alpha: 1.0,
@@ -2082,14 +2082,14 @@ public struct MotionState: Sendable {
             switch p.kind {
             case .sleepZ:
                 p.progress += dt / 1.75
-                p.position.x += dt * 4.8
-                p.position.z += dt * 12.5
+                p.position.x += dt * 8.0
+                p.position.z += dt * 20.0
                 p.scale += dt * 0.22
                 p.alpha = sin(min(1.0, p.progress) * .pi)
             case .heart:
                 p.progress += dt / 1.25
-                p.position.x += sin(p.progress * .pi * 3.0) * dt * 7.5
-                p.position.z += dt * 18.0
+                p.position.x += sin(p.progress * .pi * 3.0) * dt * 12.0
+                p.position.z += dt * 28.0
                 p.scale = 0.85 + p.progress * 0.30
                 p.alpha = 1.0 - max(0, (p.progress - 0.55) / 0.45)
             case .star:
@@ -2099,9 +2099,9 @@ public struct MotionState: Sendable {
                 } else {
                     p.rotation += dt * 4.5
                     let headPos = pose.skeleton.head
-                    p.position.x = headPos.x + cos(p.rotation) * 15.5
-                    p.position.y = headPos.y + sin(p.rotation) * 15.5
-                    p.position.z = headPos.z + 15.0 + sin(p.rotation * 2.0) * 1.6
+                    p.position.x = headPos.x + cos(p.rotation) * 28.0
+                    p.position.y = headPos.y + sin(p.rotation) * 28.0
+                    p.position.z = headPos.z + 25.0 + sin(p.rotation * 2.0) * 2.5
                     p.alpha = 1.0
                 }
             case .pawSpark:

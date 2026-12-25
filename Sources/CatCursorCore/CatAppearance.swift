@@ -44,8 +44,8 @@ public enum CatPaletteID: String, CaseIterable, Identifiable, Sendable, Equatabl
         }
     }
 
-    /// Unified warm-white die-cut sticker border (`#F6F6F3`).
-    public static let warmStickerWhite = CatRGBA(r: 246.0 / 255.0, g: 246.0 / 255.0, b: 243.0 / 255.0, a: 1.0)
+    /// Unified warm-white die-cut sticker border (`#FAF9F5`).
+    public static let warmStickerWhite = CatRGBA(r: 250.0 / 255.0, g: 249.0 / 255.0, b: 245.0 / 255.0, a: 1.0)
 
     public var colors: CatColorPalette {
         switch self {
@@ -67,7 +67,7 @@ public enum CatPaletteID: String, CaseIterable, Identifiable, Sendable, Equatabl
                 whisker: CatRGBA(r: 0.64, g: 0.64, b: 0.66, a: 0.74),                      // Neutral graphite whiskers
                 stickerBorder: Self.warmStickerWhite,
                 outerRimTint: CatRGBA(r: 0.04, g: 0.04, b: 0.05, a: 0.14),
-                occlusionArc: CatRGBA(r: 63.0 / 255.0, g: 63.0 / 255.0, b: 68.0 / 255.0, a: 0.96), // #3F3F44 restrained neutral gray rim line
+                occlusionArc: CatRGBA(r: 56.0 / 255.0, g: 56.0 / 255.0, b: 59.0 / 255.0, a: 0.96), // #38383B restrained neutral gray crease line
                 rimArcHighlight: CatRGBA(r: 0.25, g: 0.25, b: 0.27, a: 0.85),
                 eyeIris: CatRGBA(r: 234.0 / 255.0, g: 183.0 / 255.0, b: 60.0 / 255.0, a: 1.0),     // #EAB73C high-saturation warm amber gold
                 eyeStyle: .cleanAmberOrb
@@ -238,24 +238,23 @@ public enum CatSizePreset: String, CaseIterable, Identifiable, Sendable, Equatab
     public var scaleFactor: Double {
         switch self {
         case .small:
-            return 1.20
+            return 0.72
         case .medium:
-            return 1.55
+            return 0.90
         case .large:
-            return 1.85
+            return 1.15
         }
     }
 
-    /// Refined warm-white (`#F6F6F3`) die-cut sticker border thickness in points,
-    /// gently modulated rather than linearly bloated with `scaleFactor`.
+    /// Refined warm-white (`#FAF9F5`) die-cut sticker border thickness in points (~3.15pt -> ~6.3px at 2x oversample).
     public var stickerBorderWidth: Double {
         switch self {
         case .small:
-            return 2.50
+            return 2.80
         case .medium:
-            return 2.90
+            return 3.15
         case .large:
-            return 3.30
+            return 3.50
         }
     }
 }

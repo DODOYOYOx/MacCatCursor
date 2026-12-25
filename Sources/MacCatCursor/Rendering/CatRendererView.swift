@@ -50,7 +50,7 @@ private struct ResolvedCGPalette {
         self.shadowLayerColor = CGColor(red: 0.03, green: 0.03, blue: 0.035, alpha: 1.0)
         self.bubbleInk = CGColor(red: 0.14, green: 0.15, blue: 0.19, alpha: 1.0)
         self.spinnerDotBase = id == .obsidian
-            ? CGColor(red: 63.0 / 255.0, green: 63.0 / 255.0, blue: 68.0 / 255.0, alpha: 1.0)
+            ? CGColor(red: 56.0 / 255.0, green: 56.0 / 255.0, blue: 59.0 / 255.0, alpha: 1.0)
             : CGColor(red: 0.28, green: 0.31, blue: 0.38, alpha: 1.0)
         self.yarnCoral = CGColor(red: 232.0 / 255.0, green: 93.0 / 255.0, blue: 90.0 / 255.0, alpha: 1.0)
         self.yarnCoralShade = CGColor(red: 185.0 / 255.0, green: 61.0 / 255.0, blue: 59.0 / 255.0, alpha: 1.0)
@@ -191,7 +191,7 @@ final class CatRendererView: NSView {
 
     private func draw3DStickerCat(pose: CatPose, in ctx: CGContext) {
         let scale = sizePreset.scaleFactor
-        let projection = Projection3D(elevationDegrees: 23.0, scale: scale)
+        let projection = Projection3D(elevationRadians: Projection3D.defaultElevationRadians, scale: scale)
         let sk = pose.skeleton
         let centerX = bounds.midX + subpixelOffset.x
         // Ground baseline lowered to ~36% of canvas height so tall ears, J-tail, MEOW!, and stars never clip inside 320x320pt
@@ -207,7 +207,7 @@ final class CatRendererView: NSView {
         // 2. Background orbiting dizzy stars (behind the head in 3D space)
         drawOrbitingStars(pose.particles, headDepth: headDepth, drawFrontSide: false, projection: projection, scale: scale, in: ctx)
 
-        // 3. CPU 3D orthogonal analytic ellipsoid Z-buffer (2x oversampled, crease contours, EDT #F6F6F3 sticker border)
+        // 3. CPU 3D orthogonal analytic ellipsoid Z-buffer (2x oversampled, single-layer crease contours, EDT #FAF9F5 sticker border)
         if let zResult = zBufferRenderer.render(skeleton: sk, paletteID: paletteID, sizePreset: sizePreset) {
             ctx.saveGState()
             ctx.interpolationQuality = .high
@@ -215,8 +215,10 @@ final class CatRendererView: NSView {
             ctx.restoreGState()
         }
 
-        // 4. Crisp 3D vector whiskers extending gracefully past cheeks
-        draw3DWhiskers(skeleton: sk, projection: projection, scale: scale, in: ctx)
+        // 4. Crisp 3D vector whiskers (skipped on Obsidian for pure minimalist designer-toy face)
+        if paletteID != .obsidian {
+            draw3DWhiskers(skeleton: sk, projection: projection, scale: scale, in: ctx)
+        }
 
         // 5. Foreground orbiting stars & warm-white sticker-outlined comic effects
         drawOrbitingStars(pose.particles, headDepth: headDepth, drawFrontSide: true, projection: projection, scale: scale, in: ctx)
@@ -293,8 +295,8 @@ final class CatRendererView: NSView {
             let heightFade = max(0.0, 1.0 - max(0.0, paw.z - pawRadius) * 0.18)
             guard heightFade > 0.10 else { continue }
             let pt = projection.projectGroundShadow(paw)
-            let prx = CGFloat(3.8 * scale * (0.75 + 0.25 * heightFade))
-            let pry = CGFloat(2.2 * scale * (0.75 + 0.25 * heightFade))
+            let prx = CGFloat(6.8 * scale * (0.75 + 0.25 * heightFade))
+            let pry = CGFloat(4.0 * scale * (0.75 + 0.25 * heightFade))
             ctx.saveGState()
             ctx.setFillColor(cgPalette.shadowLayerColor)
             ctx.setAlpha(CGFloat(0.022 * heightFade))
@@ -322,15 +324,15 @@ final class CatRendererView: NSView {
 
         ctx.saveGState()
         ctx.setStrokeColor(cgPalette.whisker)
-        ctx.setLineWidth(max(0.85, CGFloat(0.85 * min(scale, 1.55))))
+        ctx.setLineWidth(max(0.85, CGFloat(1.35 * min(scale, 1.15))))
         ctx.setLineCap(.round)
         for side in [1.0, -1.0] {
             let sideNormal = (f * 0.55 + l * (0.83 * side)).normalized()
             if projection.facingDot(sideNormal) > -0.18 {
-                let root1 = projection.project(sk.head + f * 7.3 + l * (6.2 * side) - u * 1.5).screen
-                let tip1 = projection.project(sk.head + f * 5.8 + l * (12.4 * side) - u * 0.7).screen
-                let root2 = projection.project(sk.head + f * 7.1 + l * (6.3 * side) - u * 2.7).screen
-                let tip2 = projection.project(sk.head + f * 5.5 + l * (12.0 * side) - u * 3.4).screen
+                let root1 = projection.project(sk.head + f * 12.8 + l * (11.0 * side) - u * 2.6).screen
+                let tip1 = projection.project(sk.head + f * 10.2 + l * (22.0 * side) - u * 1.2).screen
+                let root2 = projection.project(sk.head + f * 12.4 + l * (11.2 * side) - u * 4.8).screen
+                let tip2 = projection.project(sk.head + f * 9.6 + l * (21.4 * side) - u * 6.0).screen
                 ctx.move(to: root1)
                 ctx.addLine(to: tip1)
                 ctx.move(to: root2)
@@ -341,7 +343,7 @@ final class CatRendererView: NSView {
         ctx.restoreGState()
     }
 
-    // MARK: - Particles & Comic Action Overlays (All with #F6F6F3 Sticker Border)
+    // MARK: - Particles & Comic Action Overlays (All with #FAF9F5 Sticker Border)
 
     private func drawOrbitingStars(
         _ particles: [CatParticle],
@@ -355,7 +357,7 @@ final class CatRendererView: NSView {
             let p = projection.project(particle.position)
             let isFront = p.viewDepth <= headDepth
             guard isFront == drawFrontSide else { continue }
-            let s = CGFloat(particle.scale * scale)
+            let s = CGFloat(particle.scale * scale * 1.72)
             let alpha = CGFloat(AngleMath.clamp(particle.alpha, min: 0, max: 1))
             guard alpha > 0.02 else { continue }
             drawVectorStar(at: p.screen, radius: 5.0 * s, rotation: CGFloat(particle.rotation), alpha: alpha, in: ctx)
@@ -370,7 +372,7 @@ final class CatRendererView: NSView {
     ) {
         for particle in particles where particle.kind != .star {
             let p = projection.project(particle.position)
-            let s = CGFloat(particle.scale * scale)
+            let s = CGFloat(particle.scale * scale * 1.72)
             let alpha = CGFloat(AngleMath.clamp(particle.alpha, min: 0, max: 1))
             guard alpha > 0.02 else { continue }
 
@@ -402,9 +404,9 @@ final class CatRendererView: NSView {
             ctx.addLine(to: CGPoint(x: center.x + h * 0.8, y: center.y - h))
         }
 
-        let borderScale = CGFloat(sizePreset.stickerBorderWidth / 2.90)
+        let borderScale = CGFloat(sizePreset.stickerBorderWidth / 3.15)
 
-        // Warm-white (#F6F6F3) sticker outline behind gray Z
+        // Warm-white (#FAF9F5) sticker outline behind gray Z
         ctx.setStrokeColor(cgPalette.stickerBorder)
         ctx.setLineWidth(strokeW + 2.4 * borderScale)
         addZPath()
@@ -450,7 +452,7 @@ final class CatRendererView: NSView {
             ctx.closePath()
         }
 
-        let borderScale = CGFloat(sizePreset.stickerBorderWidth / 2.90)
+        let borderScale = CGFloat(sizePreset.stickerBorderWidth / 3.15)
 
         ctx.setStrokeColor(cgPalette.stickerBorder)
         ctx.setLineWidth(2.4 * borderScale)
@@ -485,7 +487,7 @@ final class CatRendererView: NSView {
             ctx.closePath()
         }
 
-        let borderScale = CGFloat(sizePreset.stickerBorderWidth / 2.90)
+        let borderScale = CGFloat(sizePreset.stickerBorderWidth / 3.15)
 
         ctx.setStrokeColor(cgPalette.stickerBorder)
         ctx.setLineWidth(2.2 * borderScale)
@@ -516,7 +518,7 @@ final class CatRendererView: NSView {
             }
         }
 
-        let borderScale = CGFloat(sizePreset.stickerBorderWidth / 2.90)
+        let borderScale = CGFloat(sizePreset.stickerBorderWidth / 3.15)
 
         ctx.setStrokeColor(cgPalette.stickerBorder)
         ctx.setLineWidth(rayW + 2.2 * borderScale)
@@ -537,11 +539,12 @@ final class CatRendererView: NSView {
         in ctx: CGContext
     ) {
         let pBody = projection.project(sk.torso).screen
+        let uiScale = scale * 1.72
         let phase = sk.actionProgress * .pi * 8.0
-        let jitter = CGFloat(sin(phase) * 1.4 * scale)
-        let bodySpan = CGFloat(17.5 * scale)
-        let arcStroke = max(1.2, CGFloat(1.50 * min(scale, 1.55)))
-        let borderScale = CGFloat(sizePreset.stickerBorderWidth / 2.90)
+        let jitter = CGFloat(sin(phase) * 1.4 * uiScale)
+        let bodySpan = CGFloat(25.5 * scale)
+        let arcStroke = max(1.2, CGFloat(1.50 * min(uiScale, 1.65)))
+        let borderScale = CGFloat(sizePreset.stickerBorderWidth / 3.15)
 
         ctx.saveGState()
         ctx.setLineCap(.round)
@@ -550,10 +553,10 @@ final class CatRendererView: NSView {
         for side in [-1.0, 1.0] {
             let s = CGFloat(side)
             for tier in 0..<2 {
-                let xBase = pBody.x + s * (bodySpan + CGFloat(tier) * CGFloat(3.8 * scale)) + jitter * s
-                let yMid = pBody.y + CGFloat(2.0 * scale) + CGFloat(tier) * CGFloat(1.2 * scale)
-                let halfH = CGFloat((6.8 - Double(tier) * 1.8) * scale)
-                let bend = s * CGFloat(3.0 * scale)
+                let xBase = pBody.x + s * (bodySpan + CGFloat(tier) * CGFloat(4.0 * uiScale)) + jitter * s
+                let yMid = pBody.y + CGFloat(2.0 * uiScale) + CGFloat(tier) * CGFloat(1.2 * uiScale)
+                let halfH = CGFloat((6.8 - Double(tier) * 1.8) * uiScale)
+                let bend = s * CGFloat(3.0 * uiScale)
 
                 let topPt = CGPoint(x: xBase - bend * 0.4, y: yMid + halfH)
                 let botPt = CGPoint(x: xBase - bend * 0.4, y: yMid - halfH)
@@ -586,11 +589,12 @@ final class CatRendererView: NSView {
             projection.project(sk.leftEar.tip).screen.y,
             projection.project(sk.rightEar.tip).screen.y
         )
-        let center = CGPoint(x: pHead.x, y: max(pHead.y + CGFloat(18.0 * scale), earTopY + CGFloat(8.5 * scale)))
-        let ringRadius = CGFloat(5.6 * scale)
+        let uiScale = scale * 1.72
+        let center = CGPoint(x: pHead.x, y: max(pHead.y + CGFloat(28.0 * scale), earTopY + CGFloat(12.0 * scale)))
+        let ringRadius = CGFloat(5.6 * uiScale)
         let dotCount = 8
         let spinPhase = CACurrentMediaTime() * 4.4
-        let borderScale = CGFloat(sizePreset.stickerBorderWidth / 2.90)
+        let borderScale = CGFloat(sizePreset.stickerBorderWidth / 3.15)
 
         ctx.saveGState()
         for idx in 0..<dotCount {
@@ -601,7 +605,7 @@ final class CatRendererView: NSView {
                 y: center.y + CGFloat(sin(angle)) * ringRadius
             )
             let fade = CGFloat(0.25 + 0.75 * (1.0 - frac))
-            let dotR = CGFloat((1.05 + 0.65 * (1.0 - frac)) * min(scale, 1.65))
+            let dotR = CGFloat((1.05 + 0.65 * (1.0 - frac)) * min(uiScale, 1.65))
             let haloR = dotR + 1.15 * borderScale
 
             ctx.setAlpha(fade)
@@ -631,10 +635,10 @@ final class CatRendererView: NSView {
         let fadeOut = AngleMath.smoothstep(min(1.0, (1.0 - p) / 0.16))
         let popScale = CGFloat(0.76 + 0.24 * popIn)
         let alpha = CGFloat(min(popIn, fadeOut))
-        let bob = CGFloat(sin(p * .pi * 4.0) * 1.4 * scale)
+        let uiScale = CGFloat(min(scale * 1.72, 1.65))
+        let bob = CGFloat(sin(p * .pi * 4.0) * 1.4) * uiScale
         guard alpha > 0.02 else { return }
 
-        let uiScale = CGFloat(min(scale, 1.65))
         let bubbleW = 54.0 * uiScale * popScale
         let bubbleH = 22.0 * uiScale * popScale
         let tailH = 6.0 * uiScale * popScale
@@ -644,7 +648,7 @@ final class CatRendererView: NSView {
         let minAllowedY = -baselineY + tailH + 8.0
         let maxAllowedY = (bounds.height - baselineY) - bubbleH - 8.0
         let desiredCenterX = pHead.x + 8.0 * uiScale
-        let desiredBottomY = max(pHead.y + 20.0 * uiScale, earTopY + 6.5 * uiScale) + bob
+        let desiredBottomY = max(pHead.y + 30.0 * CGFloat(scale), earTopY + 9.0 * CGFloat(scale)) + bob
 
         let clampedX = max(-halfW + bubbleW * 0.5, min(halfW - bubbleW * 0.5, desiredCenterX))
         let clampedBottomY = max(minAllowedY, min(maxAllowedY, desiredBottomY))
@@ -669,14 +673,14 @@ final class CatRendererView: NSView {
         tailPath.addLine(to: tailRight)
         tailPath.closeSubpath()
 
-        let borderScale = CGFloat(sizePreset.stickerBorderWidth / 2.90)
+        let borderScale = CGFloat(sizePreset.stickerBorderWidth / 3.15)
 
         ctx.saveGState()
         ctx.setAlpha(alpha)
         ctx.setLineJoin(.round)
         ctx.setLineCap(.round)
 
-        // Outer warm-white (#F6F6F3) sticker border
+        // Outer warm-white (#FAF9F5) sticker border
         ctx.setStrokeColor(cgPalette.stickerBorder)
         ctx.setLineWidth(4.0 * borderScale)
         ctx.addPath(bubblePath)
@@ -731,8 +735,8 @@ final class CatRendererView: NSView {
             return
         }
 
-        let uiScale = CGFloat(min(scale, 1.65))
-        let borderScale = CGFloat(sizePreset.stickerBorderWidth / 2.90)
+        let uiScale = CGFloat(min(scale * 1.72, 1.65))
+        let borderScale = CGFloat(sizePreset.stickerBorderWidth / 3.15)
         let yarnWidth = max(1.8, 1.85 * uiScale)
         let borderExpand = 2.4 * borderScale
         let ballR = CGFloat(yarn.ballRadius)
@@ -863,7 +867,7 @@ final class CatRendererView: NSView {
         let pChest = projection.project(sk.chest).screen
         let pNeck = projection.project(sk.neck).screen
         let pHead = projection.project(sk.head).screen
-        let pHeadForward = projection.project(sk.head + sk.headForward * 8.0).screen
+        let pHeadForward = projection.project(sk.head + sk.headForward * 14.0).screen
 
         if sk.spinePoints.count >= 2 {
             let first = projection.project(sk.spinePoints[0]).screen
@@ -975,7 +979,7 @@ final class CatRendererView: NSView {
         for eye in [sk.leftEye, sk.rightEye] {
             let facing = projection.facingDot(eye.normal)
             let pEye = projection.project(eye.position).screen
-            let pTip = projection.project(eye.position + eye.normal * 8.5).screen
+            let pTip = projection.project(eye.position + eye.normal * 14.5).screen
             let isFrontFacing = facing > 0.08
 
             ctx.saveGState()

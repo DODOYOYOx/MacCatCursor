@@ -92,6 +92,7 @@ public struct EllipsoidZBufferRenderResult {
 
 /// Pure Swift CPU 3D orthogonal analytic sphere/ellipsoid Z-buffer renderer.
 /// Uses pre-allocated contiguous 1D arrays reused across frames with zero per-frame large allocations.
+/// 几何比例思路参考 MIT 开源独立实现。
 public final class EllipsoidZBufferRenderer {
     public let config: ZBufferCanvasConfig
 
@@ -109,7 +110,7 @@ public final class EllipsoidZBufferRenderer {
     private var edtV: [Int]
     private var edtZ: [Float]
 
-    // Orthographic 23-deg camera basis
+    // Orthographic 0.36 rad (~20.6-deg) camera basis
     private let camRight = Vec3(x: 1, y: 0, z: 0)
     private let camUp: Vec3
     private let camFront: Vec3
@@ -162,9 +163,9 @@ public final class EllipsoidZBufferRenderer {
     private static let earFrontFaceBit: UInt8 = 0x10
     private static let protectedFeatureBit: UInt8 = 0x20
 
-    public init(config: ZBufferCanvasConfig = ZBufferCanvasConfig(), elevationDegrees: Double = 23.0) {
+    public init(config: ZBufferCanvasConfig = ZBufferCanvasConfig(), elevationRadians: Double = Projection3D.defaultElevationRadians) {
         self.config = config
-        let proj = Projection3D(elevationDegrees: elevationDegrees, scale: 1.0)
+        let proj = Projection3D(elevationRadians: elevationRadians, scale: 1.0)
         self.camUp = Vec3(x: 0.0, y: proj.sinElevation, z: proj.cosElevation)
         self.camFront = proj.cameraDirection
 
@@ -316,14 +317,14 @@ public final class EllipsoidZBufferRenderer {
 
         // 2. Shade 3D body patterns, paws, tail tip, and 3D skull surface facial features
         shadeBodyPixels(skeleton: sk, palette: palette, paletteID: paletteID)
-        shadeFootPixels(skeleton: sk, palette: palette)
+        shadeFootPixels(skeleton: sk, palette: palette, paletteID: paletteID)
         shadeTailPixels(skeleton: sk, palette: palette, paletteID: paletteID)
         shadeHeadPixels(skeleton: sk, palette: palette, paletteID: paletteID)
 
-        // 3. Apply depth-difference 3D crease lines on non-ear foreground overlaps
+        // 3. Apply single-layer depth-difference 3D crease lines on non-ear foreground overlaps
         applyCreasePass(palette: palette, paletteID: paletteID)
 
-        // 4. Single-pass exact EDT warm-white (#F6F6F3) sticker border around overall foreground union
+        // 4. Single-pass exact EDT warm-white (#FAF9F5) sticker border around overall foreground union
         let borderBGRA = Self.packBGRA(CatPaletteID.warmStickerWhite)
         applyStickerOutlinePass(borderWidthPt: sizePreset.stickerBorderWidth, borderColorBGRA: borderBGRA)
 
@@ -610,20 +611,13 @@ public final class EllipsoidZBufferRenderer {
         paletteID: CatPaletteID
     ) {
         let baseBGRA = Self.packBGRA(palette.baseCoat)
-        let plumpBonus: Double
-        switch sk.behaviorState {
-        case .sit, .waitThinking, .pawBoth:
-            plumpBonus = 1.045
-        default:
-            plumpBonus = 1.0
-        }
 
-        // Quadratic Bezier 1: rump -> torso -> chest (9 spheres)
+        // Quadratic Bezier 1: rump -> torso -> chest (9 spheres, plump pear/bean silhouette with zero waist)
         // Choose control point so B(0.5) passes through `sk.torso`.
         let bodyCtrl = sk.torso * 2.0 - (sk.rump + sk.chest) * 0.5
-        let rRump = sk.rumpRadius * plumpBonus
-        let rTorso = sk.torsoRadius * plumpBonus
-        let rChest = sk.chestRadius * plumpBonus
+        let rRump = sk.rumpRadius
+        let rTorso = sk.torsoRadius
+        let rChest = sk.chestRadius
 
         let bodySteps = 9
         for i in 0..<bodySteps {
@@ -638,20 +632,15 @@ public final class EllipsoidZBufferRenderer {
             rasterizeSphere(center: pos, radius: r, partID: .body, colorBGRA: baseBGRA)
         }
 
-        // Quadratic Bezier 2: chest -> neck -> embedded head root (5 spheres) -> total 14 torso/neck segments
+        // Quadratic Bezier 2: short sturdy neck sweep chest -> neck -> embedded head root (14.0 -> 11.0)
         let headRoot = Vec3.lerp(sk.neck, sk.head, t: 0.72)
-        let rNeck = 5.3 / sqrt(sk.squashStretch)
-        let rHeadRoot = sk.headRadius * 0.62
+        let rNeckRoot = 14.0 / sqrt(sk.squashStretch)
+        let rNeckTip = 11.0 / sqrt(sk.squashStretch)
         let neckSteps = 5
         for i in 1...neckSteps {
             let t = Double(i) / Double(neckSteps)
             let pos = Self.quadBezier(sk.chest, sk.neck, headRoot, t: t)
-            let r: Double
-            if t < 0.5 {
-                r = AngleMath.lerp(rChest * 0.96, rNeck, t: t * 2.0)
-            } else {
-                r = AngleMath.lerp(rNeck, rHeadRoot, t: (t - 0.5) * 2.0)
-            }
+            let r = AngleMath.lerp(rNeckRoot, rNeckTip, t: t)
             rasterizeSphere(center: pos, radius: r, partID: .body, colorBGRA: baseBGRA)
         }
 
@@ -661,45 +650,14 @@ public final class EllipsoidZBufferRenderer {
     private func sweepHeadAndCheeks(skeleton sk: CatSkeletonPose, palette: CatColorPalette) {
         let baseBGRA = Self.packBGRA(palette.baseCoat)
 
-        // Plump oriented cranium ellipsoid slightly wider across cheeks for endearing toy silhouette
+        // Plump slightly wide-oval cranium ellipsoid (rx: 21.3, ry: 19.0, rz: 18.3)
+        // with protruding cheek/muzzle spheres completely removed for minimalist toy silhouette.
         rasterizeEllipsoid(
             center: sk.head,
-            axisU: sk.headForward,
-            axisV: sk.headLeft,
-            axisW: sk.headUp,
-            radii: Vec3(x: sk.headRadius * 0.96, y: sk.headRadius * 1.05, z: sk.headRadius * 0.96),
-            partID: .head,
-            colorBGRA: baseBGRA
-        )
-
-        // Soft cheek ellipsoids blending into lower sides of face
-        let cheekRadii = Vec3(x: sk.cheekRadius * 0.94, y: sk.cheekRadius * 1.04, z: sk.cheekRadius * 0.94)
-        rasterizeEllipsoid(
-            center: sk.leftCheek,
-            axisU: sk.headForward,
-            axisV: sk.headLeft,
-            axisW: sk.headUp,
-            radii: cheekRadii,
-            partID: .head,
-            colorBGRA: baseBGRA
-        )
-        rasterizeEllipsoid(
-            center: sk.rightCheek,
-            axisU: sk.headForward,
-            axisV: sk.headLeft,
-            axisW: sk.headUp,
-            radii: cheekRadii,
-            partID: .head,
-            colorBGRA: baseBGRA
-        )
-
-        // Plump muzzle ellipsoid
-        rasterizeEllipsoid(
-            center: sk.muzzle,
-            axisU: sk.headForward,
-            axisV: sk.headLeft,
-            axisW: sk.headUp,
-            radii: Vec3(x: sk.muzzleRadius * 1.06, y: sk.muzzleRadius * 1.15, z: sk.muzzleRadius * 0.92),
+            axisU: sk.headLeft,
+            axisV: sk.headUp,
+            axisW: sk.headForward,
+            radii: Vec3(x: 21.3, y: 19.0, z: 18.3),
             partID: .head,
             colorBGRA: baseBGRA
         )
@@ -721,7 +679,7 @@ public final class EllipsoidZBufferRenderer {
             let baseMid = (ear.baseOuter + ear.baseInner) * 0.5
             let earDepth = projectToCamera(baseMid).d
             // `earDepth` smaller means farther from camera
-            let farFactor = AngleMath.clamp((headDepth - earDepth - 0.5) / 4.2, min: 0.0, max: 1.0)
+            let farFactor = AngleMath.clamp((headDepth - earDepth - 0.8) / 7.2, min: 0.0, max: 1.0)
             let farQuant = UInt8(min(15, max(0, Int((farFactor * 15.0).rounded()))))
 
             let baseCoat: CatRGBA
@@ -735,28 +693,27 @@ public final class EllipsoidZBufferRenderer {
             let shadedCoat = Self.lerpRGBA(baseCoat, palette.depthShade, t: farFactor * 0.85)
             let coatBGRA = Self.packBGRA(shadedCoat)
 
-            // Embed ear base slightly inside skull for seamless fusion without notches
-            let rootCenter = Vec3.lerp(baseMid, sk.head, t: 0.18)
-            let softTip = Vec3.lerp(rootCenter, ear.tip, t: 0.93)
+            // Embed ear base deeply inside skull crown for seamless fusion without notches
+            let rootCenter = Vec3.lerp(baseMid, sk.head, t: 0.14)
+            let softTip = ear.tip
             let earAxis = (softTip - rootCenter).normalized(fallback: sk.headUp)
             let rawWidthDir = (ear.baseOuter - ear.baseInner)
-            let rWidthBase = max(3.2, rawWidthDir.length * 0.52)
             let widthOrtho = (rawWidthDir - earAxis * rawWidthDir.dot(earAxis)).normalized(fallback: sk.headLeft)
             let frontOrtho = (ear.frontNormal - earAxis * ear.frontNormal.dot(earAxis) - widthOrtho * ear.frontNormal.dot(widthOrtho)).normalized(fallback: sk.headForward)
 
-            let ctrl = Vec3.lerp(rootCenter, softTip, t: 0.45) + widthOrtho * 0.42
-            let rThickBase = 2.35
+            let ctrl = Vec3.lerp(rootCenter, softTip, t: 0.45) + widthOrtho * 0.45
 
             let earSteps = 16
-            let showInnerFace = camFront.dot(ear.frontNormal) > 0.06
+            let showInnerFace = paletteID != .obsidian && camFront.dot(ear.frontNormal) > 0.06
 
             for i in 0..<earSteps {
-                let t = Double(i) / Double(earSteps - 1)
-                let pos = Self.quadBezier(rootCenter, ctrl, softTip, t: t)
-                // Power taper with fuller triangular feline ear flanks and soft rounded tip
-                let rW = max(1.05, rWidthBase * pow(1.0 - t * 0.86, 0.62))
-                let rT = max(0.85, rThickBase * pow(1.0 - t * 0.84, 0.58))
-                let rH = max(1.15, rW * 0.82)
+                let f = Double(i) / Double(earSteps - 1)
+                let pos = Self.quadBezier(rootCenter, ctrl, softTip, t: f)
+                // Smooth power taper from deep-seated 10.9 root to rounded 2.7 tip
+                let r = 10.9 - 8.2 * f * (0.38 + 0.62 * f)
+                let rW = r
+                let rT = r * 0.72
+                let rH = r * 0.90
 
                 rasterizeEllipsoid(
                     center: pos,
@@ -771,7 +728,7 @@ public final class EllipsoidZBufferRenderer {
                 )
             }
 
-            // Shade front-facing inner ear pocket strictly inside ear pixels
+            // Shade front-facing inner ear pocket only on non-Obsidian palettes
             if showInnerFace && earMaxX >= earMinX && earMaxY >= earMinY {
                 shadeInnerEar(
                     ear: ear,
@@ -780,7 +737,7 @@ public final class EllipsoidZBufferRenderer {
                     earAxis: earAxis,
                     widthDir: widthOrtho,
                     earLength: max(1.0, (softTip - rootCenter).length),
-                    rWidthBase: rWidthBase,
+                    rWidthBase: 10.9,
                     innerEarColor: palette.innerEar,
                     baseColor: shadedCoat
                 )
@@ -861,13 +818,13 @@ public final class EllipsoidZBufferRenderer {
                 projectToCamera(l.paw).d
             ) * 0.25
             let depthDelta = entry.refDepth - meanD
-            let farFactor = AngleMath.clamp((depthDelta - 0.35) / 4.8, min: 0.0, max: 1.0)
+            let farFactor = AngleMath.clamp((depthDelta - 0.6) / 8.5, min: 0.0, max: 1.0)
             let farQuant = UInt8(min(15, max(0, Int((farFactor * 15.0).rounded()))))
 
             let limbCoat = Self.lerpRGBA(palette.baseCoat, palette.depthShade, t: farFactor)
             let limbBGRA = Self.packBGRA(limbCoat)
 
-            // 11-sphere sweep along 3-segment feline Z-fold: 4 on upper, 4 on mid, 3 on lower
+            // 11-sphere sweep along 3-segment feline Z-fold: 4 on upper, 4 on mid, 3 on lower (7.8->5.1 front, 8.5->5.1 back)
             let seg1Count = 4
             for i in 0..<seg1Count {
                 let t = Double(i) / Double(seg1Count)
@@ -888,11 +845,11 @@ public final class EllipsoidZBufferRenderer {
             for i in 0..<seg3Count {
                 let t = Double(i) / Double(seg3Count)
                 let pos = Vec3.lerp(l.ankle, l.paw, t: t)
-                let r = AngleMath.lerp(l.lowerRadius, l.pawRadius * 0.90, t: t)
+                let r = AngleMath.lerp(l.lowerRadius, l.pawRadius, t: t)
                 rasterizeSphere(center: pos, radius: r, partID: entry.legPart, colorBGRA: limbBGRA, shadeFlags: farQuant)
             }
 
-            // Independent rounded forward-reaching paw ellipsoid
+            // Independent rounded paw ellipsoid (rx: 5.25 width, ry: 4.9 height, rz: 6.4 front-back length)
             let pawStepDir = (l.paw - l.ankle)
             let horizDir = Vec3(x: pawStepDir.x, y: pawStepDir.y, z: 0.0)
             let pawFwd = horizDir.lengthSquared > 0.04
@@ -900,15 +857,14 @@ public final class EllipsoidZBufferRenderer {
                 : Vec3(x: entry.forwardAxis.x, y: entry.forwardAxis.y, z: 0.0).normalized(fallback: .unitX)
             let pawUp = Vec3.unitZ
             let pawLeft = pawUp.cross(pawFwd).normalized(fallback: entry.leftAxis)
-            let pawCenter = l.paw + pawFwd * (l.pawRadius * 0.16)
-            let pr = l.pawRadius
+            let pawCenter = l.paw + pawFwd * 0.8
 
             rasterizeEllipsoid(
                 center: pawCenter,
-                axisU: pawFwd,
-                axisV: pawLeft,
-                axisW: pawUp,
-                radii: Vec3(x: pr * 1.20, y: pr * 1.03, z: pr * 0.88),
+                axisU: pawLeft,
+                axisV: pawUp,
+                axisW: pawFwd,
+                radii: Vec3(x: 5.25, y: 4.9, z: 6.4),
                 partID: entry.footPart,
                 colorBGRA: limbBGRA,
                 shadeFlags: farQuant
@@ -976,6 +932,11 @@ public final class EllipsoidZBufferRenderer {
         paletteID: CatPaletteID
     ) {
         guard bodyMaxX >= bodyMinX, bodyMaxY >= bodyMinY else { return }
+        if paletteID == .obsidian {
+            // Obsidian keeps a pure matte neutral charcoal coat (#08080A-#0B0B0E) with zero chest bib or shiny patches.
+            return
+        }
+
         let w = config.pixelWidth
         let minX = max(0, bodyMinX)
         let maxX = min(w - 1, bodyMaxX)
@@ -989,13 +950,13 @@ public final class EllipsoidZBufferRenderer {
 
         let stripeColor = Self.lerpRGBA(palette.baseCoat, palette.stripeAccent, t: palette.stripeAccent.a)
         let isDizzyFlipped = sk.behaviorState == .dizzy && abs(sk.bodyRoll) > 1.5
-        let orangePatchCenter = sk.torso - l * 2.6 + u * 2.8 + f * 2.8
-        let cocoaPatchCenter = sk.rump + l * 2.7 + u * 2.4 - f * 1.2
-        let bibCenter = sk.chest + f * 4.4 - u * 1.0
-        let aaUnit = max(0.32, step3D * 1.1)
+        let orangePatchCenter = sk.torso - l * 5.2 + u * 5.6 + f * 5.2
+        let cocoaPatchCenter = sk.rump + l * 5.4 + u * 4.8 - f * 2.4
+        let bibCenter = sk.chest + f * 9.5 - u * 2.0
+        let aaUnit = max(0.50, step3D * 1.1)
 
         // Four dorsal stripe X-offsets along spine for apricot tabby
-        let stripeOffsets: [Double] = [-7.8, -2.8, 2.2, 7.0]
+        let stripeOffsets: [Double] = [-11.5, -4.0, 3.5, 10.5]
 
         for py in minY...maxY {
             let rowBase = py * w
@@ -1015,28 +976,16 @@ public final class EllipsoidZBufferRenderer {
 
                 switch paletteID {
                 case .obsidian:
-                    // Smooth ellipsoidal neutral charcoal velvet dorsal & chest accent
-                    if upVal > 1.6 {
-                        let saddleDist = hypot(fwd / 9.8, lat / 4.4)
-                        let upT = AngleMath.smoothstep((upVal - 2.0) / 1.4)
-                        let radT = AngleMath.smoothstep((1.05 - saddleDist) / 0.20)
-                        let t = upT * radT
-                        if t > 0.01 { col = Self.lerpRGBA(col, palette.primaryPatch, t: t) }
-                    }
-                    let bibDist = (world - bibCenter).length
-                    if bibDist < 4.9 {
-                        let t = AngleMath.smoothstep((4.7 - bibDist) / aaUnit)
-                        col = Self.lerpRGBA(col, palette.bellyHighlight, t: t)
-                    }
+                    break
 
                 case .apricotCream:
                     // Crisp dorsal tabby stripes wrapping cleanly around upper spine
-                    if upVal > 1.2 && abs(lat) < 5.8 {
-                        let latFade = AngleMath.smoothstep((5.6 - abs(lat)) / 1.0) * AngleMath.smoothstep((upVal - 1.4) / 0.8)
+                    if upVal > 3.2 && abs(lat) < 12.5 {
+                        let latFade = AngleMath.smoothstep((12.0 - abs(lat)) / 2.0) * AngleMath.smoothstep((upVal - 3.6) / 1.8)
                         for sx in stripeOffsets {
                             let dx = abs(fwd - sx)
-                            if dx < 1.05 + aaUnit {
-                                let t = AngleMath.smoothstep((1.02 - dx) / aaUnit) * latFade
+                            if dx < 2.1 + aaUnit {
+                                let t = AngleMath.smoothstep((2.05 - dx) / aaUnit) * latFade
                                 if t > 0.01 {
                                     col = Self.lerpRGBA(col, stripeColor, t: t)
                                 }
@@ -1046,49 +995,49 @@ public final class EllipsoidZBufferRenderer {
                     }
                     // Cream chest bib & warm underside
                     let bibDist = (world - bibCenter).length
-                    if bibDist < 5.1 {
-                        let t = AngleMath.smoothstep((4.8 - bibDist) / aaUnit)
+                    if bibDist < 10.2 {
+                        let t = AngleMath.smoothstep((9.6 - bibDist) / aaUnit)
                         col = Self.lerpRGBA(col, palette.bellyHighlight, t: t)
-                    } else if upVal < -2.2 {
-                        let t = AngleMath.smoothstep((-2.2 - upVal) / 1.0)
+                    } else if upVal < -5.2 {
+                        let t = AngleMath.smoothstep((-5.2 - upVal) / 2.0)
                         col = Self.lerpRGBA(col, palette.bellyHighlight, t: t)
                     }
 
                 case .calicoRagdoll:
                     let dOrange = (world - orangePatchCenter).length
-                    if dOrange < 7.0 {
-                        let t = AngleMath.smoothstep((6.8 - dOrange) / aaUnit)
+                    if dOrange < 14.0 {
+                        let t = AngleMath.smoothstep((13.4 - dOrange) / aaUnit)
                         col = Self.lerpRGBA(col, palette.primaryPatch, t: t)
                     }
                     let dCocoa = (world - cocoaPatchCenter).length
-                    if dCocoa < 6.6 {
-                        let t = AngleMath.smoothstep((6.4 - dCocoa) / aaUnit)
+                    if dCocoa < 13.2 {
+                        let t = AngleMath.smoothstep((12.6 - dCocoa) / aaUnit)
                         col = Self.lerpRGBA(col, palette.secondaryPatch, t: t)
                     }
                     let bibDist = (world - bibCenter).length
-                    if bibDist < 4.9 {
-                        let t = AngleMath.smoothstep((4.6 - bibDist) / aaUnit)
+                    if bibDist < 9.8 {
+                        let t = AngleMath.smoothstep((9.2 - bibDist) / aaUnit)
                         col = Self.lerpRGBA(col, palette.bellyHighlight, t: t)
                     }
 
                 case .smokyBlue:
-                    if upVal > 1.5 {
-                        let saddleDist = hypot(fwd / 10.4, lat / 5.2)
-                        let upT = AngleMath.smoothstep((upVal - 1.8) / 1.2)
+                    if upVal > 3.5 {
+                        let saddleDist = hypot(fwd / 17.5, lat / 11.2)
+                        let upT = AngleMath.smoothstep((upVal - 4.0) / 2.2)
                         let radT = AngleMath.smoothstep((1.05 - saddleDist) / 0.18)
                         let t = upT * radT
                         if t > 0.01 { col = Self.lerpRGBA(col, palette.primaryPatch, t: t) }
                     }
                     let bibDist = (world - bibCenter).length
-                    if bibDist < 5.1 {
-                        let t = AngleMath.smoothstep((4.8 - bibDist) / aaUnit)
+                    if bibDist < 10.2 {
+                        let t = AngleMath.smoothstep((9.6 - bibDist) / aaUnit)
                         col = Self.lerpRGBA(col, palette.bellyHighlight, t: t)
                     }
                 }
 
                 // Belly patch revealed in dizzy Stage 2 flip
-                if isDizzyFlipped && upVal < -2.0 && abs(lat) < 5.4 {
-                    let t = AngleMath.smoothstep((-2.0 - upVal) / 0.8) * AngleMath.smoothstep((5.4 - abs(lat)) / 0.8)
+                if isDizzyFlipped && upVal < -4.5 && abs(lat) < 11.2 {
+                    let t = AngleMath.smoothstep((-4.5 - upVal) / 1.6) * AngleMath.smoothstep((11.2 - abs(lat)) / 1.6)
                     col = Self.lerpRGBA(col, palette.bellyHighlight, t: t)
                 }
 
@@ -1097,7 +1046,8 @@ public final class EllipsoidZBufferRenderer {
         }
     }
 
-    private func shadeFootPixels(skeleton sk: CatSkeletonPose, palette: CatColorPalette) {
+    private func shadeFootPixels(skeleton sk: CatSkeletonPose, palette: CatColorPalette, paletteID: CatPaletteID) {
+        guard paletteID != .obsidian else { return }
         guard footMaxX >= footMinX, footMaxY >= footMinY else { return }
         let w = config.pixelWidth
         let minX = max(0, footMinX)
@@ -1126,7 +1076,7 @@ public final class EllipsoidZBufferRenderer {
                 let d = Double(depth[idx])
                 let world = camRight * u + camUp * v + camFront * d
 
-                // Distal forward/lower region of paw gets clean paw sock highlight
+                // Distal forward/lower region of paw gets clean paw sock highlight on non-Obsidian coats
                 let toPaw = world - entry.limb.ankle
                 let alongPaw = toPaw.dot((entry.limb.paw - entry.limb.ankle).normalized(fallback: .unitX))
                 let distFromAnkle = (entry.limb.paw - entry.limb.ankle).length
@@ -1167,18 +1117,23 @@ public final class EllipsoidZBufferRenderer {
             for px in minX...maxX {
                 let idx = rowBase + px
                 guard parts[idx] == tailRaw else { continue }
-                let farFactor = AngleMath.clamp((rumpD - Double(depth[idx]) - 0.8) / 5.5, min: 0.0, max: 1.0)
-                let tipBlend: Double
-                if hasTipSpan {
-                    let (u, v) = pixelCenter3D(px: px, py: py)
-                    let world = camRight * u + camUp * v + camFront * Double(depth[idx])
-                    let proj = (world - tipStart).dot(tipDir) / tipLen
-                    tipBlend = AngleMath.smoothstep(proj / 0.85)
+                let farFactor = AngleMath.clamp((rumpD - Double(depth[idx]) - 1.4) / 9.5, min: 0.0, max: 1.0)
+                let baseCol: CatRGBA
+                if paletteID == .obsidian {
+                    baseCol = palette.baseCoat
                 } else {
-                    let uGlobal = Double(flags[idx]) / 255.0
-                    tipBlend = AngleMath.smoothstep((uGlobal - 0.66) / 0.16)
+                    let tipBlend: Double
+                    if hasTipSpan {
+                        let (u, v) = pixelCenter3D(px: px, py: py)
+                        let world = camRight * u + camUp * v + camFront * Double(depth[idx])
+                        let proj = (world - tipStart).dot(tipDir) / tipLen
+                        tipBlend = AngleMath.smoothstep(proj / 0.85)
+                    } else {
+                        let uGlobal = Double(flags[idx]) / 255.0
+                        tipBlend = AngleMath.smoothstep((uGlobal - 0.66) / 0.16)
+                    }
+                    baseCol = Self.lerpRGBA(palette.baseCoat, tipTarget, t: tipBlend)
                 }
-                let baseCol = Self.lerpRGBA(palette.baseCoat, tipTarget, t: tipBlend)
                 let finalCol = Self.lerpRGBA(baseCol, palette.depthShade, t: farFactor * 0.82)
                 pixels[idx] = Self.packBGRA(finalCol)
             }
@@ -1202,6 +1157,123 @@ public final class EllipsoidZBufferRenderer {
         let l = sk.headLeft
         let u = sk.headUp
 
+        if paletteID == .obsidian {
+            let eyeGold = palette.eyeIris ?? CatRGBA(r: 234.0 / 255.0, g: 183.0 / 255.0, b: 60.0 / 255.0, a: 1.0)
+            let meowMouthMinimal = CatRGBA(r: 216.0 / 255.0, g: 104.0 / 255.0, b: 120.0 / 255.0, a: 1.0)
+            let aaSpan = min(0.65, max(0.28, step3D * 0.95))
+            let rEdge = sqrt(22.8)
+            let dizzyPhase = sk.actionProgress * .pi * 12.0
+            let rAxis = -l // +X = right
+
+            for py in minY...maxY {
+                let rowBase = py * w
+                for px in minX...maxX {
+                    let idx = rowBase + px
+                    guard parts[idx] == headRaw else { continue }
+
+                    let (cu, cv) = pixelCenter3D(px: px, py: py)
+                    let d = Double(depth[idx])
+                    let world = camRight * cu + camUp * cv + camFront * d
+                    let rel = world - sk.head
+
+                    // Local head coords: p.x = right, p.y = up, p.z = forward
+                    let lx = rel.dot(rAxis)
+                    let ly = rel.dot(u)
+                    let lz = rel.dot(f)
+
+                    // Strict backface culling: p.z < 6.0 yields zero facial pixels
+                    if lz < 6.0 { continue }
+
+                    var col = palette.baseCoat
+                    var protectedFeature = false
+
+                    let eu = abs(lx) - 8.85
+                    let ev = ly + 1.25
+
+                    switch sk.expression {
+                    case .normal, .meow:
+                        let eyeScaleY = max(0.22, sk.eyeOpenness)
+                        let vAdj = (sk.eyeOpenness >= 0.99) ? ev : (ev / eyeScaleY)
+                        let q = 1.09 * eu * eu + 0.91 * vAdj * vAdj
+                        if q < 22.8 {
+                            let rEll = sqrt(q)
+                            let t = AngleMath.smoothstep((rEdge - rEll) / aaSpan)
+                            if t > 0.01 {
+                                col = Self.lerpRGBA(col, eyeGold, t: t)
+                                if t > 0.2 { protectedFeature = true }
+                            }
+                        }
+
+                        if sk.expression == .meow && lz > 11.0 && abs(lx) < 3.6 && ly > -12.0 && ly < -4.8 {
+                            let mx = lx / 2.45
+                            let my = (ly + 8.4) / 2.75
+                            let mDist = hypot(mx, my)
+                            if mDist < 1.14 {
+                                let t = AngleMath.smoothstep((1.08 - mDist) / 0.16)
+                                if t > 0.01 {
+                                    col = Self.lerpRGBA(col, meowMouthMinimal, t: t)
+                                    if t > 0.2 { protectedFeature = true }
+                                }
+                            }
+                        }
+
+                    case .happy, .blink:
+                        // Clean upward golden parabolic arc ^ ^
+                        if abs(eu) <= 4.35 {
+                            let yArc = 1.55 - 0.21 * eu * eu
+                            let slope = -0.42 * eu
+                            let dPerp = abs(ev - yArc) / sqrt(1.0 + slope * slope)
+                            let halfThick = 0.82
+                            if dPerp < halfThick + aaSpan {
+                                let t = AngleMath.smoothstep((halfThick + aaSpan * 0.4 - dPerp) / aaSpan)
+                                if t > 0.01 {
+                                    col = Self.lerpRGBA(col, eyeGold, t: t)
+                                    if t > 0.2 { protectedFeature = true }
+                                }
+                            }
+                        }
+
+                    case .sleepy:
+                        // Flipped downward peaceful golden parabolic arc u u
+                        if abs(eu) <= 4.35 {
+                            let yArc = -1.35 + 0.20 * eu * eu
+                            let slope = 0.40 * eu
+                            let dPerp = abs(ev - yArc) / sqrt(1.0 + slope * slope)
+                            let halfThick = 0.78
+                            if dPerp < halfThick + aaSpan {
+                                let t = AngleMath.smoothstep((halfThick + aaSpan * 0.4 - dPerp) / aaSpan)
+                                if t > 0.01 {
+                                    col = Self.lerpRGBA(col, eyeGold, t: t)
+                                    if t > 0.2 { protectedFeature = true }
+                                }
+                            }
+                        }
+
+                    case .dizzy:
+                        // Minimalist golden spiral inside eye domain: cos(3.1 * r - a) > 0.04
+                        let q = 1.09 * eu * eu + 0.91 * ev * ev
+                        if q < 22.8 {
+                            let r = hypot(eu, ev)
+                            let a = atan2(ev, eu) + dizzyPhase
+                            let spiral = cos(3.1 * r - a)
+                            if spiral > 0.04 {
+                                let t = AngleMath.smoothstep((spiral - 0.04) / 0.14)
+                                col = Self.lerpRGBA(col, eyeGold, t: t)
+                                protectedFeature = true
+                            }
+                        }
+                    }
+
+                    if protectedFeature {
+                        flags[idx] |= Self.protectedFeatureBit
+                        pixels[idx] = Self.packBGRA(col)
+                    }
+                }
+            }
+            return
+        }
+
+        // Non-Obsidian palettes (apricotCream, calicoRagdoll, smokyBlue) scaled to (21.3, 19.0, 18.3) head
         let leftEyeFacing = camFront.dot(sk.leftEye.normal) > 0.04
         let rightEyeFacing = camFront.dot(sk.rightEye.normal) > 0.04
         let leftCheekFacing = camFront.dot((f * 0.72 + l * 0.68 - u * 0.08).normalized()) > 0.08
@@ -1211,14 +1283,13 @@ public final class EllipsoidZBufferRenderer {
         let muzzleFacing = camFront.dot(f) > -0.10
         let foreheadFacing = camFront.dot((f * 0.65 + u * 0.76).normalized()) > 0.05
 
-        let crownLeftCenter = sk.head + l * 5.2 + u * 4.8 + f * 1.0
-        let crownRightCenter = sk.head - l * 5.2 + u * 4.4 - f * 0.9
+        let crownLeftCenter = sk.head + l * 9.5 + u * 8.6 + f * 1.8
+        let crownRightCenter = sk.head - l * 9.5 + u * 8.0 - f * 1.6
 
         let sparkleCol = CatRGBA(r: 1.0, g: 0.995, b: 0.97, a: 1.0)
-        let amberRingCol = CatRGBA(r: 0.76, g: 0.47, b: 0.05, a: 1.0)
         let meowMouthPink = CatRGBA(r: 0.93, g: 0.44, b: 0.53, a: 1.0)
         let meowTonguePink = CatRGBA(r: 0.99, g: 0.69, b: 0.75, a: 1.0)
-        let aaUnit = max(0.30, step3D * 1.1)
+        let aaUnit = max(0.50, step3D * 1.1)
 
         for py in minY...maxY {
             let rowBase = py * w
@@ -1243,32 +1314,32 @@ public final class EllipsoidZBufferRenderer {
                 // 1. 3D Head Coat Patches (Calico / Apricot)
                 if paletteID == .calicoRagdoll {
                     let dLeft = (world - crownLeftCenter).length
-                    if dLeft < 6.6 {
-                        let t = AngleMath.smoothstep((6.6 - dLeft) / aaUnit)
+                    if dLeft < 11.8 {
+                        let t = AngleMath.smoothstep((11.8 - dLeft) / aaUnit)
                         col = Self.lerpRGBA(col, palette.primaryPatch, t: t)
                     }
                     let dRight = (world - crownRightCenter).length
-                    if dRight < 5.4 {
-                        let t = AngleMath.smoothstep((5.4 - dRight) / aaUnit)
+                    if dRight < 9.6 {
+                        let t = AngleMath.smoothstep((9.6 - dRight) / aaUnit)
                         col = Self.lerpRGBA(col, palette.secondaryPatch, t: t)
                     }
                 } else if paletteID == .apricotCream {
                     let dCrown = (world - crownLeftCenter).length
-                    if dCrown < 5.8 {
-                        let t = AngleMath.smoothstep((5.8 - dCrown) / aaUnit)
+                    if dCrown < 10.2 {
+                        let t = AngleMath.smoothstep((10.2 - dCrown) / aaUnit)
                         col = Self.lerpRGBA(col, palette.primaryPatch, t: t)
                     }
                 }
 
                 // 2. 3D Forehead Tabby Stripes
-                if foreheadFacing && (paletteID == .apricotCream || paletteID == .smokyBlue) && fwd > 2.2 && upVal > 3.6 && upVal < 8.4 {
+                if foreheadFacing && (paletteID == .apricotCream || paletteID == .smokyBlue) && fwd > 3.8 && upVal > 6.4 && upVal < 15.0 {
                     let stripeAlpha = (paletteID == .smokyBlue ? 0.50 : 0.90) * palette.stripeAccent.a
-                    for latTarget in [-2.2, 0.0, 2.2] {
-                        let minU = (latTarget == 0.0) ? 4.2 : 4.8
-                        if upVal >= minU && upVal <= 8.0 {
+                    for latTarget in [-3.9, 0.0, 3.9] {
+                        let minU = (latTarget == 0.0) ? 7.4 : 8.5
+                        if upVal >= minU && upVal <= 14.2 {
                             let dx = abs(lat - latTarget)
-                            if dx < 0.72 + aaUnit {
-                                let t = AngleMath.smoothstep((0.72 + aaUnit * 0.5 - dx) / aaUnit) * stripeAlpha
+                            if dx < 1.25 + aaUnit {
+                                let t = AngleMath.smoothstep((1.25 + aaUnit * 0.5 - dx) / aaUnit) * stripeAlpha
                                 col = Self.lerpRGBA(col, palette.stripeAccent, t: t)
                             }
                         }
@@ -1276,10 +1347,10 @@ public final class EllipsoidZBufferRenderer {
                 }
 
                 // 3. Muzzle Pad (3D ellipsoid region around front lower face)
-                if muzzleFacing && fwd > 4.0 {
-                    let mf = (fwd - 7.0) / 4.8
-                    let ml = lat / 4.4
-                    let mu = (upVal + 2.5) / 3.3
+                if muzzleFacing && fwd > 7.2 {
+                    let mf = (fwd - 12.2) / 8.5
+                    let ml = lat / 7.8
+                    let mu = (upVal + 4.4) / 5.8
                     let mDist = sqrt(mf * mf + ml * ml + mu * mu)
                     if mDist < 1.08 {
                         let t = AngleMath.smoothstep((1.05 - mDist) / 0.14)
@@ -1291,28 +1362,27 @@ public final class EllipsoidZBufferRenderer {
                 if fwdNorm > 0.05 {
                     var protectedFeature = false
 
-                    // 4. Rosy Cheeks (subtler on Obsidian so carbon black stays crisp)
-                    let blushScale = (paletteID == .obsidian) ? 0.55 : 1.0
-                    if leftCheekFacing && lat > 2.5 {
-                        let cl = (lat - 5.9) / 2.2
-                        let cuVal = (upVal + 2.0) / 1.35
+                    // 4. Rosy Cheeks
+                    if leftCheekFacing && lat > 4.5 {
+                        let cl = (lat - 10.6) / 3.9
+                        let cuVal = (upVal + 3.6) / 2.4
                         let cDist = sqrt(cl * cl + cuVal * cuVal)
-                        if cDist < 1.15 && fwd > 3.5 {
-                            let t = AngleMath.smoothstep((1.10 - cDist) / 0.25) * palette.cheekBlush.a * blushScale
+                        if cDist < 1.15 && fwd > 6.2 {
+                            let t = AngleMath.smoothstep((1.10 - cDist) / 0.25) * palette.cheekBlush.a
                             col = Self.lerpRGBA(col, palette.cheekBlush, t: t)
                         }
                     }
-                    if rightCheekFacing && lat < -2.5 {
-                        let cl = (lat + 5.9) / 2.2
-                        let cuVal = (upVal + 2.0) / 1.35
+                    if rightCheekFacing && lat < -4.5 {
+                        let cl = (lat + 10.6) / 3.9
+                        let cuVal = (upVal + 3.6) / 2.4
                         let cDist = sqrt(cl * cl + cuVal * cuVal)
-                        if cDist < 1.15 && fwd > 3.5 {
-                            let t = AngleMath.smoothstep((1.10 - cDist) / 0.25) * palette.cheekBlush.a * blushScale
+                        if cDist < 1.15 && fwd > 6.2 {
+                            let t = AngleMath.smoothstep((1.10 - cDist) / 0.25) * palette.cheekBlush.a
                             col = Self.lerpRGBA(col, palette.cheekBlush, t: t)
                         }
                     }
 
-                    // 5. 3D Spherical Surface Eyes (natural 360-deg perspective & 90-deg side-view visibility)
+                    // 5. 3D Spherical Surface Eyes
                     if leftEyeFacing && dirNorm.dot(sk.leftEye.normal) > 0.28 {
                         if let shaded = shadeEyeOnHead(
                             rel: rel,
@@ -1323,7 +1393,6 @@ public final class EllipsoidZBufferRenderer {
                             gazeOffset: sk.gazeOffset,
                             aaUnit: aaUnit,
                             sparkleCol: sparkleCol,
-                            amberRingCol: amberRingCol,
                             baseColor: col
                         ) {
                             col = shaded.color
@@ -1340,7 +1409,6 @@ public final class EllipsoidZBufferRenderer {
                             gazeOffset: sk.gazeOffset,
                             aaUnit: aaUnit,
                             sparkleCol: sparkleCol,
-                            amberRingCol: amberRingCol,
                             baseColor: col
                         ) {
                             col = shaded.color
@@ -1349,13 +1417,13 @@ public final class EllipsoidZBufferRenderer {
                     }
 
                     // 6. Cute Coral Triangle Nose
-                    if noseFacing && fwd > 5.0 && abs(lat) < 1.8 && upVal > -3.0 && upVal < -0.4 {
+                    if noseFacing && fwd > 9.0 && abs(lat) < 3.2 && upVal > -5.4 && upVal < -0.7 {
                         let nx = lat
-                        let ny = upVal + 1.65 // top at +0.55, tip at -0.85
-                        if ny <= 0.65 && ny >= -0.95 {
-                            let tNorm = AngleMath.clamp((ny + 0.85) / 1.40, min: 0.0, max: 1.0)
-                            let halfW = 1.25 * tNorm
-                            let dEdge = max(abs(nx) - halfW, max(ny - 0.55, -0.85 - ny))
+                        let ny = upVal + 2.95
+                        if ny <= 1.15 && ny >= -1.70 {
+                            let tNorm = AngleMath.clamp((ny + 1.50) / 2.50, min: 0.0, max: 1.0)
+                            let halfW = 2.20 * tNorm
+                            let dEdge = max(abs(nx) - halfW, max(ny - 1.0, -1.50 - ny))
                             if dEdge < aaUnit {
                                 let t = AngleMath.smoothstep((aaUnit * 0.45 - dEdge) / aaUnit)
                                 col = Self.lerpRGBA(col, palette.nose, t: t)
@@ -1365,18 +1433,17 @@ public final class EllipsoidZBufferRenderer {
                     }
 
                     // 7. Crisp "w" Mouth OR Open Pink MEOW! Mouth with little tongue
-                    if mouthFacing && fwd > 5.0 && abs(lat) < 2.9 && upVal > -5.5 && upVal < -1.8 {
+                    if mouthFacing && fwd > 9.0 && abs(lat) < 5.2 && upVal > -9.8 && upVal < -3.2 {
                         if sk.expression == .meow {
-                            let mx = lat / 1.55
-                            let my = (upVal + 3.65) / 1.65
+                            let mx = lat / 2.75
+                            let my = (upVal + 6.5) / 2.95
                             let mDist = sqrt(mx * mx + my * my)
                             if mDist < 1.38 {
                                 let fillT = AngleMath.smoothstep((1.02 - mDist) / 0.16)
                                 if fillT > 0.01 {
                                     var interior = meowMouthPink
-                                    // Little pink tongue tip at bottom of open mouth
-                                    let tx = lat / 0.96
-                                    let ty = (upVal + 4.35) / 0.72
+                                    let tx = lat / 1.70
+                                    let ty = (upVal + 7.7) / 1.28
                                     let tDist = sqrt(tx * tx + ty * ty)
                                     if tDist < 1.05 {
                                         let tongueT = AngleMath.smoothstep((1.0 - tDist) / 0.22)
@@ -1393,18 +1460,17 @@ public final class EllipsoidZBufferRenderer {
                                 }
                             }
                         } else {
-                            // Classic "w" double-U curve centered at (lat = 0, up = -3.3)
-                            let halfSpan = 2.20
-                            if abs(lat) <= halfSpan + 0.65 {
-                                let uCenter = lat >= 0.0 ? 1.10 : -1.10
-                                let uNorm = AngleMath.clamp((lat - uCenter) / 1.10, min: -1.0, max: 1.0)
-                                let yCurve = -3.30 - 0.72 * (1.0 - uNorm * uNorm)
-                                let slope = -0.72 * (-2.0 * uNorm / 1.10)
+                            let halfSpan = 3.90
+                            if abs(lat) <= halfSpan + 1.15 {
+                                let uCenter = lat >= 0.0 ? 1.95 : -1.95
+                                let uNorm = AngleMath.clamp((lat - uCenter) / 1.95, min: -1.0, max: 1.0)
+                                let yCurve = -5.85 - 1.28 * (1.0 - uNorm * uNorm)
+                                let slope = -1.28 * (-2.0 * uNorm / 1.95)
                                 let perpDist = abs(upVal - yCurve) / sqrt(1.0 + slope * slope)
                                 let clampedLat = AngleMath.clamp(lat, min: -halfSpan, max: halfSpan)
                                 let endDist = abs(lat - clampedLat)
                                 let dist = hypot(perpDist, endDist)
-                                let halfThick = 0.44
+                                let halfThick = 0.78
                                 if dist < halfThick + aaUnit * 0.6 {
                                     let t = AngleMath.smoothstep((halfThick + aaUnit * 0.4 - dist) / aaUnit)
                                     col = Self.lerpRGBA(col, palette.facialStroke, t: t)
@@ -1433,19 +1499,17 @@ public final class EllipsoidZBufferRenderer {
         gazeOffset: CGPoint,
         aaUnit: Double,
         sparkleCol: CatRGBA,
-        amberRingCol: CatRGBA,
         baseColor: CatRGBA
     ) -> (color: CatRGBA, isProtected: Bool)? {
         let eu = rel.dot(eye.tangentU)
         let ev = rel.dot(eye.tangentV)
-        if abs(eu) > 3.5 || abs(ev) > 3.7 { return nil }
+        if abs(eu) > 6.2 || abs(ev) > 6.6 { return nil }
 
-        let rx = 2.60
-        let ry = 2.85
+        let rx = 4.55
+        let ry = 5.00
 
         switch expression {
         case .happy:
-            // Upward smile arc ^ ^
             let halfW = rx * 0.96
             let uClamped = AngleMath.clamp(eu, min: -halfW, max: halfW)
             let uNorm = uClamped / halfW
@@ -1453,13 +1517,12 @@ public final class EllipsoidZBufferRenderer {
             let slope = ry * (-1.44 * uNorm / halfW)
             let dPerp = abs(ev - yArc) / sqrt(1.0 + slope * slope)
             let dist = hypot(dPerp, abs(eu - uClamped))
-            let halfThick = 0.60
+            let halfThick = 0.96
             if dist >= halfThick + aaUnit { return nil }
             let t = AngleMath.smoothstep((halfThick + aaUnit * 0.4 - dist) / aaUnit)
             return (Self.lerpRGBA(baseColor, palette.facialStroke, t: t), t > 0.4)
 
         case .blink, .sleepy:
-            // Downward sleeping arc u u
             let halfW = rx * 0.92
             let uClamped = AngleMath.clamp(eu, min: -halfW, max: halfW)
             let uNorm = uClamped / halfW
@@ -1467,16 +1530,15 @@ public final class EllipsoidZBufferRenderer {
             let slope = ry * (1.12 * uNorm / halfW)
             let dPerp = abs(ev - yArc) / sqrt(1.0 + slope * slope)
             let dist = hypot(dPerp, abs(eu - uClamped))
-            let halfThick = 0.56
+            let halfThick = 0.90
             if dist >= halfThick + aaUnit { return nil }
             let t = AngleMath.smoothstep((halfThick + aaUnit * 0.4 - dist) / aaUnit)
             return (Self.lerpRGBA(baseColor, palette.facialStroke, t: t), t > 0.4)
 
         case .dizzy:
-            // Archimedean spiral @ @
             let r = hypot(eu, ev)
             let maxR = min(rx, ry) * 0.94
-            if r > maxR + 0.7 { return nil }
+            if r > maxR + 1.2 { return nil }
             var theta = atan2(ev, eu)
             if theta < 0 { theta += .pi * 2.0 }
             let turns = 2.0
@@ -1484,19 +1546,19 @@ public final class EllipsoidZBufferRenderer {
             var minDist = Double.greatestFiniteMagnitude
             for turn in 0..<3 {
                 let targetR = k * (theta + Double(turn) * .pi * 2.0)
-                if targetR <= maxR + 0.35 {
+                if targetR <= maxR + 0.6 {
                     minDist = min(minDist, abs(r - targetR))
                 }
             }
-            let halfThick = 0.44
+            let halfThick = 0.76
             if minDist >= halfThick + aaUnit { return nil }
             let t = AngleMath.smoothstep((halfThick + aaUnit * 0.4 - minDist) / aaUnit)
             return (Self.lerpRGBA(baseColor, palette.facialStroke, t: t), t > 0.4)
 
         case .normal, .meow:
             let openRy = ry * max(0.24, eyeOpenness)
-            let shiftX = Double(gazeOffset.x) * 0.52
-            let shiftY = Double(gazeOffset.y) * 0.40
+            let shiftX = Double(gazeOffset.x) * 0.90
+            let shiftY = Double(gazeOffset.y) * 0.70
             let cx = shiftX * 0.35
             let cy = shiftY * 0.35
 
@@ -1512,58 +1574,31 @@ public final class EllipsoidZBufferRenderer {
                 let eyeAlpha = AngleMath.smoothstep((1.0 + pixelEdgeMargin * 0.5 - ellDist) / pixelEdgeMargin)
                 if eyeAlpha > 0.01 {
                     hit = true
-                    switch palette.eyeStyle {
-                    case .cleanAmberOrb:
-                        if let iris = palette.eyeIris {
-                            var orbCol = iris
-                            // Subtle warm inner iris ring
-                            let ringDist = abs(ellDist - 0.62)
-                            if ringDist < 0.14 {
-                                let ringT = AngleMath.smoothstep((0.14 - ringDist) / 0.06) * 0.45
-                                orbCol = Self.lerpRGBA(orbCol, amberRingCol, t: ringT)
-                            }
-                            // Crisp upper-left sparkle highlight
-                            if eyeOpenness > 0.45 {
-                                let spX = cx - rx * 0.34 + shiftX * 0.20
-                                let spY = cy + openRy * 0.34 + shiftY * 0.20
-                                let spDist = hypot(eu - spX, ev - spY)
-                                let spR = 0.76
-                                if spDist < spR + aaUnit * 0.5 {
-                                    let spT = AngleMath.smoothstep((spR + aaUnit * 0.3 - spDist) / aaUnit)
-                                    orbCol = Self.lerpRGBA(orbCol, sparkleCol, t: spT)
-                                }
-                            }
-                            result = Self.lerpRGBA(result, orbCol, t: eyeAlpha)
+                    var eyeCol = palette.outline
+                    if let iris = palette.eyeIris {
+                        eyeCol = iris
+                        let pxNorm = (eu - (cx + shiftX * 0.18)) / (rx * 0.62)
+                        let pyNorm = (ev - (cy + shiftY * 0.18)) / (openRy * 0.74)
+                        let pDist = sqrt(pxNorm * pxNorm + pyNorm * pyNorm)
+                        if pDist < 1.15 {
+                            let pT = AngleMath.smoothstep((1.05 - pDist) / 0.18)
+                            eyeCol = Self.lerpRGBA(eyeCol, palette.outline, t: pT)
                         }
-
-                    case .pupilWithEyelid:
-                        var eyeCol = palette.outline
-                        if let iris = palette.eyeIris {
-                            eyeCol = iris
-                            let pxNorm = (eu - (cx + shiftX * 0.18)) / (rx * 0.62)
-                            let pyNorm = (ev - (cy + shiftY * 0.18)) / (openRy * 0.74)
-                            let pDist = sqrt(pxNorm * pxNorm + pyNorm * pyNorm)
-                            if pDist < 1.15 {
-                                let pT = AngleMath.smoothstep((1.05 - pDist) / 0.18)
-                                eyeCol = Self.lerpRGBA(eyeCol, palette.outline, t: pT)
-                            }
-                        }
-                        if eyeOpenness > 0.45 {
-                            let spX = cx - rx * 0.30 + shiftX * 0.24
-                            let spY = cy + openRy * 0.32 + shiftY * 0.24
-                            let spDist = hypot(eu - spX, ev - spY)
-                            let spR = 0.82
-                            if spDist < spR + aaUnit * 0.5 {
-                                let spT = AngleMath.smoothstep((spR + aaUnit * 0.3 - spDist) / aaUnit)
-                                eyeCol = Self.lerpRGBA(eyeCol, sparkleCol, t: spT)
-                            }
-                        }
-                        result = Self.lerpRGBA(result, eyeCol, t: eyeAlpha)
                     }
+                    if eyeOpenness > 0.45 {
+                        let spX = cx - rx * 0.30 + shiftX * 0.24
+                        let spY = cy + openRy * 0.32 + shiftY * 0.24
+                        let spDist = hypot(eu - spX, ev - spY)
+                        let spR = 1.40
+                        if spDist < spR + aaUnit * 0.5 {
+                            let spT = AngleMath.smoothstep((spR + aaUnit * 0.3 - spDist) / aaUnit)
+                            eyeCol = Self.lerpRGBA(eyeCol, sparkleCol, t: spT)
+                        }
+                    }
+                    result = Self.lerpRGBA(result, eyeCol, t: eyeAlpha)
                 }
             }
 
-            // Crisp upper eyelid arc for light coats
             if palette.eyeStyle == .pupilWithEyelid {
                 let halfW = rx * 1.06
                 if abs(eu - cx) <= halfW + aaUnit {
@@ -1572,7 +1607,7 @@ public final class EllipsoidZBufferRenderer {
                     let yLid = cy + openRy * (0.24 + 0.90 * (1.0 - uNorm * uNorm))
                     let dPerp = abs(ev - yLid)
                     let dist = hypot(dPerp, abs((eu - cx) - uClamped))
-                    let halfThick = 0.46
+                    let halfThick = 0.78
                     if dist < halfThick + aaUnit * 0.5 {
                         let lidT = AngleMath.smoothstep((halfThick + aaUnit * 0.3 - dist) / aaUnit)
                         result = Self.lerpRGBA(result, palette.outline, t: lidT)
@@ -1585,14 +1620,14 @@ public final class EllipsoidZBufferRenderer {
         }
     }
 
-    // MARK: - Crease Depth-Difference 3D Contour Pass
+    // MARK: - Single-Layer Crease Depth-Difference 3D Contour Pass
 
-    /// Draws crisp restrained depth-step separation lines where a foreground part (`head`, `foot`, `leg`, `tail`, `body`)
-    /// overlaps a deeper background part, while keeping ears fused smoothly to head and continuous spines/tails seamless.
+    /// Draws single-layer crisp depth-step separation lines where a non-ear foreground part
+    /// overlaps a deeper non-ear background part (`depth[a] > depth[b] + 4.0`).
     public func applyCreasePass(
         palette: CatColorPalette,
         paletteID: CatPaletteID,
-        depthThreshold: Float = 1.35
+        depthThreshold: Float = 4.0
     ) {
         guard dirtyMaxX >= dirtyMinX, dirtyMaxY >= dirtyMinY else { return }
         let w = config.pixelWidth
@@ -1603,31 +1638,21 @@ public final class EllipsoidZBufferRenderer {
         let maxY = min(h - 1, dirtyMaxY)
 
         let creaseBGRA = Self.packBGRA(Self.creaseColor(for: paletteID, palette: palette))
-        let midCreaseBGRA = Self.packBGRA(Self.lerpRGBA(palette.baseCoat, Self.creaseColor(for: paletteID, palette: palette), t: 0.62))
 
-        // Evaluate read-only from `parts` & `depth`, then write into `pixels` only on foreground silhouette edges.
-        // We check 1px neighbors (full crease) and 2px neighbors (soft ~1pt AA taper in 2x oversampling).
+        // Evaluate read-only from `parts` & `depth` across 4-directional 1px neighbors.
         for py in minY...maxY {
             let rowBase = py * w
             for px in minX...maxX {
                 let idx = rowBase + px
                 let rawA = parts[idx]
                 if rawA == 0 { continue }
-                // Protected facial pixels (eyes, nose, mouth) are never overwritten by crease lines
                 if (flags[idx] & Self.protectedFeatureBit) != 0 { continue }
 
                 guard let partA = CatPartID(rawValue: rawA), !partA.isEar else { continue }
                 let depthA = depth[idx]
 
-                var hitDist1 = false
-                var hitDist2 = false
-
-                // 4-directional neighbor checks at step 1px and 2px
-                let offsets: [(dx: Int, dy: Int, isStep1: Bool)] = [
-                    (-1, 0, true), (1, 0, true), (0, -1, true), (0, 1, true),
-                    (-2, 0, false), (2, 0, false), (0, -2, false), (0, 2, false)
-                ]
-
+                var hitCrease = false
+                let offsets: [(dx: Int, dy: Int)] = [(-1, 0), (1, 0), (0, -1), (0, 1)]
                 for off in offsets {
                     let nx = px + off.dx
                     let ny = py + off.dy
@@ -1636,30 +1661,14 @@ public final class EllipsoidZBufferRenderer {
                     let rawB = parts[nIdx]
                     if rawB == 0 || rawB == rawA { continue }
                     guard let partB = CatPartID(rawValue: rawB), !partB.isEar else { continue }
-
-                    // Avoid ankle ring between a leg and its own foot, and let shoulders emerge smoothly from chest/rump
-                    let thresh: Float
-                    if partA.isSameLimbFootPair(as: partB) {
-                        thresh = max(depthThreshold, 2.6)
-                    } else if partA.isLeg && partB == .body {
-                        thresh = max(depthThreshold, 3.2)
-                    } else {
-                        thresh = depthThreshold
-                    }
-                    if depthA > depth[nIdx] + thresh {
-                        if off.isStep1 {
-                            hitDist1 = true
-                            break
-                        } else {
-                            hitDist2 = true
-                        }
+                    if depthA > depth[nIdx] + depthThreshold {
+                        hitCrease = true
+                        break
                     }
                 }
 
-                if hitDist1 {
+                if hitCrease {
                     pixels[idx] = creaseBGRA
-                } else if hitDist2 {
-                    pixels[idx] = Self.blendOverBGRA(existing: pixels[idx], tint: midCreaseBGRA, alpha: 0.55)
                 }
             }
         }
@@ -1668,8 +1677,8 @@ public final class EllipsoidZBufferRenderer {
     public static func creaseColor(for paletteID: CatPaletteID, palette: CatColorPalette) -> CatRGBA {
         switch paletteID {
         case .obsidian:
-            // Restrained neutral charcoal gray (#3A3A3F, within #38383B–#3F3F44)
-            return CatRGBA(r: 58.0 / 255.0, g: 58.0 / 255.0, b: 63.0 / 255.0, a: 1.0)
+            // Restrained neutral charcoal gray (#38383B)
+            return CatRGBA(r: 56.0 / 255.0, g: 56.0 / 255.0, b: 59.0 / 255.0, a: 1.0)
         case .apricotCream:
             // Clean deep orange-amber (#A94E12)
             return CatRGBA(r: 169.0 / 255.0, g: 78.0 / 255.0, b: 18.0 / 255.0, a: 1.0)
@@ -1684,7 +1693,7 @@ public final class EllipsoidZBufferRenderer {
 
     // MARK: - Single-Pass Exact O(W*H) Euclidean Distance Transform Sticker Border
 
-    /// Expands a unified warm-white (`#F6F6F3`) die-cut sticker outline strictly into empty (`parts == 0`)
+    /// Expands a unified warm-white (`#FAF9F5`) die-cut sticker outline strictly into empty (`parts == 0`)
     /// exterior pixels using an exact 2-pass O(W×H) Euclidean Distance Transform with 1px smoothstep AA.
     public func applyStickerOutlinePass(
         borderWidthPt: Double,

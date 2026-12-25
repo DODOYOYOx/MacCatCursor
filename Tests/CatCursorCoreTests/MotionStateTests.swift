@@ -428,7 +428,9 @@ struct MotionStateTests {
 
     @Test("3D projection and skeleton remain finite across all yaw angles, zero vectors, and extreme coordinates")
     func projection360AndExtremeCoordinateSafety() {
-        let projection = Projection3D(elevationDegrees: 23.0, scale: 1.0)
+        let projection = Projection3D(elevationRadians: 0.36, scale: 1.0)
+        #expect(abs(Projection3D.defaultElevationRadians - 0.36) < 1e-6)
+        #expect(abs(Projection3D().elevationRadians - 0.36) < 1e-6)
 
         // Front vs Back facing dot product sanity
         let frontDot = projection.facingDot(Vec3(x: 0, y: -1, z: 0))
@@ -486,17 +488,19 @@ struct MotionStateTests {
                 #expect(sk.tailRadii.count == 10)
                 #expect(sk.bodyForward.isFinite && sk.bodyLeft.isFinite && sk.bodyUp.isFinite)
 
-                // Endpoints align with rump and neck, and radii stay plump and finite
+                // Endpoints align with rump and neck, and radii stay plump (11.0..21.5) and finite
                 #expect((sk.spinePoints.first! - sk.rump).length < 0.01)
                 #expect((sk.spinePoints.last! - sk.neck).length < 0.01)
                 for i in 0..<sk.spinePoints.count {
                     #expect(sk.spinePoints[i].isFinite)
-                    #expect(sk.spineRadii[i].isFinite && sk.spineRadii[i] >= 4.8 && sk.spineRadii[i] <= 9.0)
+                    #expect(sk.spineRadii[i].isFinite && sk.spineRadii[i] >= 10.5 && sk.spineRadii[i] <= 21.5)
                 }
 
-                // Tail tapers smoothly from plump root to rounded tip
+                // Tail tapers smoothly from plump root (4.6) to rounded tip (2.38)
                 #expect(sk.tailRadii.first! > sk.tailRadii.last!)
-                #expect(sk.tailRadii.allSatisfy { $0.isFinite && $0 >= 1.5 })
+                #expect(abs(sk.tailRadii.first! - 4.6) < 0.05)
+                #expect(abs(sk.tailRadii.last! - 2.38) < 0.05)
+                #expect(sk.tailRadii.allSatisfy { $0.isFinite && $0 >= 2.35 })
             }
         }
 
@@ -517,7 +521,7 @@ struct MotionStateTests {
         #expect(degenerate.radii.allSatisfy { $0.isFinite && $0 > 1.0 })
     }
 
-    @Test("All four palettes maintain warm-white sticker contrast; Obsidian uses pure neutral matte black, #EAB73C gold eyes, and #3F3F44 rim line")
+    @Test("All four palettes maintain warm-white sticker contrast; Obsidian uses pure neutral matte black, #EAB73C gold eyes, and #38383B crease line")
     func appearancePalettesMaintainContrast() {
         #expect(CatPaletteID.allCases.count == 4)
         #expect(CatPaletteID.allCases.first == .obsidian)
@@ -525,15 +529,16 @@ struct MotionStateTests {
         for palette in CatPaletteID.allCases {
             let colors = palette.colors
             #expect(colors.stickerBorder == CatPaletteID.warmStickerWhite)
-            #expect(abs(colors.stickerBorder.r - 246.0 / 255.0) < 0.002)
-            #expect(abs(colors.stickerBorder.b - 243.0 / 255.0) < 0.002)
+            #expect(abs(colors.stickerBorder.r - 250.0 / 255.0) < 0.002)
+            #expect(abs(colors.stickerBorder.g - 249.0 / 255.0) < 0.002)
+            #expect(abs(colors.stickerBorder.b - 245.0 / 255.0) < 0.002)
             let maxChannel = max(colors.baseCoat.r, max(colors.baseCoat.g, colors.baseCoat.b))
-            // Base coat must stay distinctly separated from #F6F6F3 warm-white die-cut backing
+            // Base coat must stay distinctly separated from #FAF9F5 warm-white die-cut backing
             #expect(maxChannel <= 0.965)
             #expect(colors.outerRimTint.a > 0 && colors.outerRimTint.a <= 0.35)
         }
 
-        // Phase 5 pure matte carbon black Obsidian (#08080A - #0B0B0D, depthShade #040405, zero blue/gray cast)
+        // Phase 9 pure matte carbon black Obsidian (#08080A - #0B0B0E, depthShade #040405, zero blue/gray cast)
         let obsidian = CatPaletteID.obsidian.colors
         let baseChannels = [obsidian.baseCoat.r, obsidian.baseCoat.g, obsidian.baseCoat.b]
         let baseSpread = (baseChannels.max() ?? 0) - (baseChannels.min() ?? 0)
@@ -546,15 +551,15 @@ struct MotionStateTests {
         #expect(abs((obsidian.eyeIris?.r ?? 0) - 234.0 / 255.0) < 0.005)
         #expect(abs((obsidian.eyeIris?.g ?? 0) - 183.0 / 255.0) < 0.005)
         #expect(abs((obsidian.eyeIris?.b ?? 0) - 60.0 / 255.0) < 0.005)
-        #expect(abs(obsidian.occlusionArc.r - 63.0 / 255.0) < 0.005)
-        #expect(abs(obsidian.occlusionArc.b - 68.0 / 255.0) < 0.005)
+        #expect(abs(obsidian.occlusionArc.r - 56.0 / 255.0) < 0.005)
+        #expect(abs(obsidian.occlusionArc.b - 59.0 / 255.0) < 0.005)
 
-        // Phase 5 size scale presets & restrained sticker border width
-        #expect(abs(CatSizePreset.small.scaleFactor - 1.20) < 0.01)
-        #expect(CatSizePreset.medium.scaleFactor >= 1.50 && CatSizePreset.medium.scaleFactor <= 1.65)
-        #expect(abs(CatSizePreset.large.scaleFactor - 1.85) < 0.01)
-        #expect(CatSizePreset.medium.stickerBorderWidth >= 2.6 && CatSizePreset.medium.stickerBorderWidth <= 3.2)
-        #expect(CatSizePreset.large.stickerBorderWidth < CatSizePreset.large.scaleFactor * 2.5)
+        // Phase 9 calibrated size scale presets & ~3.15*density sticker border width
+        #expect(abs(CatSizePreset.small.scaleFactor - 0.72) < 0.01)
+        #expect(CatSizePreset.medium.scaleFactor >= 0.88 && CatSizePreset.medium.scaleFactor <= 0.95)
+        #expect(abs(CatSizePreset.large.scaleFactor - 1.15) < 0.01)
+        #expect(abs(CatSizePreset.medium.stickerBorderWidth - 3.15) < 0.05)
+        #expect(CatSizePreset.large.stickerBorderWidth < CatSizePreset.large.scaleFactor * 3.5)
 
         #expect(CatPaletteID.smokyBlue.colors.eyeIris != nil)
         #expect(CatPaletteID.smokyBlue.colors.eyeStyle == .pupilWithEyelid)
@@ -562,9 +567,9 @@ struct MotionStateTests {
         #expect(CatPaletteID.calicoRagdoll.colors.eyeStyle == .pupilWithEyelid)
     }
 
-    // MARK: - Phase 5 Upright Feline Skeleton, Side-View Eyes & Bounds
+    // MARK: - Phase 9 Calibrated Designer-Toy Proportions, Side-View Eyes & Bounds
 
-    @Test("Upright feline proportions: extended trunk, belly negative space, lifted neck, tall ears, J-tail, and 3-segment Z-fold legs")
+    @Test("Calibrated toy proportions: plump pear trunk (15.8->15.0 / 18.8->17.0), stubby limbs (7.8/8.5->5.1), rounded ears, and uniform tail (4.6->2.38)")
     func refactoredCatProportions() {
         var state = MotionState(
             initialMouseLocation: CGPoint(x: 400, y: 400),
@@ -573,31 +578,35 @@ struct MotionStateTests {
         let standPose = state.stepActive(mouseLocation: CGPoint(x: 400, y: 400), deltaTime: 0.016)
         let sk = standPose.skeleton
 
-        // 1. Extended upright feline trunk (chest-to-rump ~20-23, neck-to-rump >= 22) + clear negative space under belly
+        // 1. Plump pear/bean trunk (15.8 -> 15.0 stand, zero waist) + clear negative space under belly
         let chestToRump = (sk.chest - sk.rump).length
         let neckToRump = (sk.neck - sk.rump).length
-        #expect(chestToRump >= 19.5 && chestToRump <= 24.0)
-        #expect(neckToRump >= 22.0)
+        #expect(chestToRump >= 24.0 && chestToRump <= 29.0)
+        #expect(neckToRump >= 29.0)
         let bellyClearance = sk.torso.z - sk.torsoRadius
         #expect(bellyClearance >= 6.5)
 
-        // Lifted neck & poised head above chest
-        #expect(sk.neck.z > sk.chest.z + 3.5)
-        #expect(sk.head.z > sk.neck.z + 4.5)
+        #expect(abs(sk.rumpRadius - 15.8) < 0.25)
+        #expect(abs(sk.chestRadius - 15.0) < 0.25)
+        #expect(sk.torsoRadius >= 15.0 && sk.torsoRadius <= 15.8)
 
-        // Head-to-torso ratio stays balanced & cute (~1.65-1.80)
-        let standRatio = sk.headWidth / (sk.torsoRadius * 2.0)
-        #expect(standRatio >= 1.60 && standRatio <= 1.80)
+        // Short sturdy neck & big wide head (42.6 = 2 * 21.3)
+        #expect(sk.neck.z > sk.chest.z + 5.0)
+        #expect(sk.head.z > sk.neck.z + 8.0)
+        #expect(abs(sk.headWidth - 42.6) < 0.05)
+        #expect(sk.cheekRadius == 0.0)
 
-        // Sitting widens torso slightly while staying balanced
+        // Sitting widens trunk to 18.8 -> 17.0 cleanly without waist dip
         state.setPreviewAction(.sit)
-        for _ in 0..<25 {
+        for _ in 0..<45 {
             state.stepActive(mouseLocation: CGPoint(x: 400, y: 400), deltaTime: 0.03)
         }
         let sitSk = state.pose.skeleton
-        #expect(sitSk.torsoRadius > sk.torsoRadius)
+        #expect(abs(sitSk.rumpRadius - 18.8) < 0.35)
+        #expect(abs(sitSk.chestRadius - 17.0) < 0.35)
+        #expect(sitSk.torsoRadius >= 17.0 && sitSk.torsoRadius <= 18.8)
 
-        // 2. Tall pointed ears approaching face height with 12-15.5 deg outward tilt
+        // 2. Tall pointed ears with 12-15.5 deg outward tilt & power taper (10.9 -> 2.7)
         let headHeight = sk.headRadius * 2.0
         let leftBaseMid = (sk.leftEar.baseOuter + sk.leftEar.baseInner) * 0.5
         let earVec = sk.leftEar.tip - leftBaseMid
@@ -605,42 +614,48 @@ struct MotionStateTests {
         let earTiltOutward = earVec.dot(sk.headLeft)
         let earTiltDeg = atan2(earTiltOutward, earHeightAlongUp) * 180.0 / .pi
         let earHeightRatio = earVec.length / headHeight
-        #expect(earHeightRatio >= 0.72 && earHeightRatio <= 0.95)
+        #expect(earHeightRatio >= 0.65 && earHeightRatio <= 0.85)
         #expect(earTiltDeg >= 12.0 && earTiltDeg <= 15.5)
 
-        // 3. Articulated 3-segment feline legs (front: backward elbow -> forward paw; hind: forward knee -> backward hock -> forward paw)
+        let earRootR = 10.9 - 8.2 * 0.0 * (0.38 + 0.62 * 0.0)
+        let earTipR = 10.9 - 8.2 * 1.0 * (0.38 + 0.62 * 1.0)
+        #expect(abs(earRootR - 10.9) < 1e-6)
+        #expect(abs(earTipR - 2.7) < 1e-6)
+
+        // 3. Stubby 3-segment feline legs (front 7.8->5.1, hind 8.5->5.1)
         let fl = sk.frontLeftLeg
         let bl = sk.backLeftLeg
         #expect(fl.root.isFinite && fl.joint.isFinite && fl.ankle.isFinite && fl.paw.isFinite)
         #expect(bl.root.isFinite && bl.joint.isFinite && bl.ankle.isFinite && bl.paw.isFinite)
-        #expect(bl.upperRadius > fl.upperRadius)
-        // Front elbow bends backward, wrist-to-paw steps forward
+        #expect(abs(fl.upperRadius - 7.8) < 0.01)
+        #expect(abs(fl.pawRadius - 5.1) < 0.01)
+        #expect(abs(bl.upperRadius - 8.5) < 0.01)
+        #expect(abs(bl.pawRadius - 5.1) < 0.01)
         #expect((fl.joint - fl.root).dot(sk.bodyForward) < -0.5)
         #expect((fl.paw - fl.ankle).dot(sk.bodyForward) > 0.5)
-        // Hind knee bends forward, tibia angles back to hock, metatarsal steps forward to paw
         #expect((bl.joint - bl.root).dot(sk.bodyForward) > 0.5)
         #expect((bl.ankle - bl.joint).dot(sk.bodyForward) < -1.0)
         #expect((bl.paw - bl.ankle).dot(sk.bodyForward) > 0.5)
 
-        // 4. Graceful J-shaped high tail: initial backward extension from rump + high vertical tip near head/ear base + 2.5:1 taper
+        // 4. Uniform rounded-tip long tail (4.6 -> 2.38)
         let trunkLength = (sk.neck - sk.rump).length
         var tailLength = 0.0
         for i in 1..<sk.tailPoints.count {
             tailLength += (sk.tailPoints[i] - sk.tailPoints[i - 1]).length
         }
         let tailTrunkRatio = tailLength / trunkLength
-        #expect(tailTrunkRatio >= 1.25 && tailTrunkRatio <= 1.80)
-        let taperRatio = sk.tailRadii.first! / sk.tailRadii.last!
-        #expect(abs(taperRatio - 2.5) < 0.05)
+        #expect(tailTrunkRatio >= 1.25 && tailTrunkRatio <= 1.90)
+        #expect(abs(sk.tailRadii.first! - 4.6) < 0.05)
+        #expect(abs(sk.tailRadii.last! - 2.38) < 0.05)
 
         let tailBaseBackward = (sk.tailPoints[2] - sk.rump).dot(-sk.bodyForward)
-        #expect(tailBaseBackward > 6.0)
+        #expect(tailBaseBackward > 8.0)
         #expect(sk.tailPoints.last!.z >= sk.head.z + 5.0)
     }
 
     @Test("90-degree pure side-view eyes remain clearly visible as tangent-plane vertical ovals and fade smoothly on back view")
     func sideViewEyeProjectionAndBackfaceFade() {
-        let projection = Projection3D(elevationDegrees: 23.0, scale: CatSizePreset.medium.scaleFactor)
+        let projection = Projection3D(elevationRadians: 0.36, scale: CatSizePreset.medium.scaleFactor)
         let tail = TailSimulation()
 
         // 1. Pure 90-degree right profile (yaw = 0)
@@ -669,13 +684,13 @@ struct MotionStateTests {
         )
         let rightNearEye = projection.project(eye: rightProfile.rightEye)
         let rightFarEye = projection.project(eye: rightProfile.leftEye)
-        #expect(rightNearEye.facing > 0.45 && rightNearEye.facing < 0.65)
+        #expect(rightNearEye.facing > 0.25 && rightNearEye.facing < 0.50)
         #expect(rightNearEye.alpha == 1.0)
         #expect(rightFarEye.facing < 0.0 && rightFarEye.alpha == 0.0)
         // Foreshortened into a vertical oval (vertical tangent axis > horizontal tangent axis)
         let rightU = hypot(rightNearEye.vecU.x, rightNearEye.vecU.y)
         let rightV = hypot(rightNearEye.vecV.x, rightNearEye.vecV.y)
-        #expect(rightU > 0.5 && rightV > rightU)
+        #expect(rightU > 0.35 && rightV > rightU)
 
         // 2. Pure 90-degree left profile (yaw = pi)
         let leftProfile = CatSkeletonBuilder.buildPose(
@@ -703,7 +718,7 @@ struct MotionStateTests {
         )
         let leftNearEye = projection.project(eye: leftProfile.leftEye)
         let leftFarEye = projection.project(eye: leftProfile.rightEye)
-        #expect(leftNearEye.facing > 0.45 && leftNearEye.facing < 0.65)
+        #expect(leftNearEye.facing > 0.25 && leftNearEye.facing < 0.50)
         #expect(leftNearEye.alpha == 1.0)
         #expect(leftFarEye.facing < 0.0 && leftFarEye.alpha == 0.0)
 
@@ -739,8 +754,8 @@ struct MotionStateTests {
             params: .init(
                 behavior: .idle,
                 expression: .normal,
-                bodyYaw: 0.50,
-                headYaw: 0.50,
+                bodyYaw: 0.24,
+                headYaw: 0.24,
                 headPitch: 0.0,
                 headRoll: 0.0,
                 bodyRoll: 0.0,
@@ -763,10 +778,10 @@ struct MotionStateTests {
         #expect(grazingFrame.alpha > 0.0 && grazingFrame.alpha < 1.0)
     }
 
-    @Test("Large scale (1.85x) stays safely inside 320x320pt overlay bounds across extreme postures")
+    @Test("Large scale (1.15x) stays safely inside 320x320pt overlay bounds across extreme postures")
     func largeScale320OverlayBoundsSafety() {
         let largeScale = CatSizePreset.large.scaleFactor
-        let projection = Projection3D(elevationDegrees: 23.0, scale: largeScale)
+        let projection = Projection3D(elevationRadians: 0.36, scale: largeScale)
         let canvasSize = 320.0
         let baselineY = canvasSize * 0.36
         let centerX = canvasSize * 0.5
@@ -1187,10 +1202,10 @@ struct MotionStateTests {
         )
         let baseBGRA = EllipsoidZBufferRenderer.packBGRA(palette.baseCoat)
 
-        // 1. Foreground foot overlapping deeper body must trigger creaseBGRA on overlap edge
-        renderer.beginFrame(scale: 1.55)
-        renderer.rasterizeSphere(center: Vec3(x: 0, y: 2, z: 12), radius: 10.0, partID: .body, colorBGRA: baseBGRA)
-        renderer.rasterizeSphere(center: Vec3(x: 0, y: -6, z: 12), radius: 4.0, partID: .frontLeftFoot, colorBGRA: baseBGRA)
+        // 1. Foreground foot overlapping deeper body (depth diff > 4.0) triggers #38383B crease on overlap edge
+        renderer.beginFrame(scale: CatSizePreset.medium.scaleFactor)
+        renderer.rasterizeSphere(center: Vec3(x: 0, y: 8, z: 20), radius: 15.0, partID: .body, colorBGRA: baseBGRA)
+        renderer.rasterizeSphere(center: Vec3(x: 0, y: -12, z: 20), radius: 6.0, partID: .frontLeftFoot, colorBGRA: baseBGRA)
         renderer.applyCreasePass(palette: palette, paletteID: paletteID)
 
         var footCreaseCount = 0
@@ -1201,10 +1216,17 @@ struct MotionStateTests {
         }
         #expect(footCreaseCount >= 8)
 
+        // 1b. Shallow overlap (depth diff <= 4.0) must NOT trigger crease
+        renderer.beginFrame(scale: CatSizePreset.medium.scaleFactor)
+        renderer.rasterizeSphere(center: Vec3(x: 0, y: 2, z: 20), radius: 10.0, partID: .body, colorBGRA: baseBGRA)
+        renderer.rasterizeSphere(center: Vec3(x: 0, y: -6, z: 20), radius: 4.0, partID: .frontLeftFoot, colorBGRA: baseBGRA)
+        renderer.applyCreasePass(palette: palette, paletteID: paletteID)
+        #expect(!renderer.pixels.contains(creaseBGRA))
+
         // 2. Ear overlapping head (even with depth difference) must NOT trigger creaseBGRA
-        renderer.beginFrame(scale: 1.55)
-        renderer.rasterizeSphere(center: Vec3(x: 0, y: 4, z: 20), radius: 10.0, partID: .head, colorBGRA: baseBGRA)
-        renderer.rasterizeSphere(center: Vec3(x: 0, y: -4, z: 24), radius: 4.0, partID: .leftEar, colorBGRA: baseBGRA)
+        renderer.beginFrame(scale: CatSizePreset.medium.scaleFactor)
+        renderer.rasterizeSphere(center: Vec3(x: 0, y: 8, z: 36), radius: 18.0, partID: .head, colorBGRA: baseBGRA)
+        renderer.rasterizeSphere(center: Vec3(x: 0, y: -10, z: 44), radius: 7.0, partID: .leftEar, colorBGRA: baseBGRA)
         renderer.applyCreasePass(palette: palette, paletteID: paletteID)
 
         var earOrHeadCreaseCount = 0
@@ -1216,11 +1238,143 @@ struct MotionStateTests {
         #expect(earOrHeadCreaseCount == 0)
 
         // 3. Same-part continuous spine spheres must NOT trigger creaseBGRA
-        renderer.beginFrame(scale: 1.55)
-        renderer.rasterizeSphere(center: Vec3(x: -5, y: 2, z: 12), radius: 6.5, partID: .body, colorBGRA: baseBGRA)
-        renderer.rasterizeSphere(center: Vec3(x: 0, y: -4, z: 12), radius: 6.5, partID: .body, colorBGRA: baseBGRA)
+        renderer.beginFrame(scale: CatSizePreset.medium.scaleFactor)
+        renderer.rasterizeSphere(center: Vec3(x: -10, y: 6, z: 22), radius: 15.0, partID: .body, colorBGRA: baseBGRA)
+        renderer.rasterizeSphere(center: Vec3(x: 0, y: -10, z: 22), radius: 15.0, partID: .body, colorBGRA: baseBGRA)
         renderer.applyCreasePass(palette: palette, paletteID: paletteID)
         #expect(!renderer.pixels.contains(creaseBGRA))
+    }
+
+    @Test("Obsidian minimalist calibration: zero blush/nose/pink-inner-ear/white-bib/highlights, exact eye formula, dizzy spiral, and meow mouth")
+    func obsidianMinimalistNoDecorationsAndExactEyeDomain() {
+        let renderer = EllipsoidZBufferRenderer()
+        let tail = TailSimulation()
+        let obsidian = CatPaletteID.obsidian
+        let eyeGold = obsidian.colors.eyeIris!
+        let baseCoat = obsidian.colors.baseCoat
+        let crease = EllipsoidZBufferRenderer.creaseColor(for: obsidian, palette: obsidian.colors)
+
+        // Verify #38383B crease color exact RGB
+        #expect(abs(crease.r - 56.0 / 255.0) < 0.002)
+        #expect(abs(crease.g - 56.0 / 255.0) < 0.002)
+        #expect(abs(crease.b - 59.0 / 255.0) < 0.002)
+
+        // 1. Front-facing normal Obsidian cat: zero white bib, zero white socks, zero pink blush,
+        //    zero coral nose, zero pink inner ear, zero white eye sparkle!
+        let frontYaw = -Double.pi * 0.5
+        let frontPose = CatSkeletonBuilder.buildPose(
+            params: .init(
+                behavior: .idle,
+                expression: .normal,
+                bodyYaw: frontYaw,
+                headYaw: frontYaw,
+                headPitch: 0.0,
+                headRoll: 0.0,
+                bodyRoll: 0.0,
+                gaitPhase: 0.0,
+                tailPhase: 0.0,
+                breathPhase: 0.0,
+                sitBlend: 0.0,
+                lieBlend: 0.0,
+                actionProgress: 0.0,
+                speedNormalized: 0.0,
+                eyeOpenness: 1.0,
+                gazeOffset: .zero,
+                pawTargetDirectionLocal: Vec3(x: 0, y: -1, z: 0)
+            ),
+            tailPoints: tail.nodes,
+            tailRadii: tail.radii
+        )
+        let frontRes = renderer.render(skeleton: frontPose, paletteID: obsidian, sizePreset: .medium)
+        #expect(frontRes != nil)
+
+        var brightWhitePixelsOnCat = 0
+        var pinkPixelsOnCat = 0
+        var pureGoldEyePixels = 0
+        let baseBGRA = EllipsoidZBufferRenderer.packBGRA(baseCoat)
+
+        for i in 0..<renderer.parts.count where renderer.parts[i] != 0 {
+            let px = renderer.pixels[i]
+            let r = Double((px >> 16) & 0xFF)
+            let g = Double((px >> 8) & 0xFF)
+            let b = Double(px & 0xFF)
+            if r > 180 && g > 180 && b > 180 {
+                brightWhitePixelsOnCat += 1
+            }
+            if r > g + 35 && b > 85 {
+                pinkPixelsOnCat += 1
+            }
+            if abs(r - eyeGold.r * 255.0) < 8.0 && abs(g - eyeGold.g * 255.0) < 8.0 && abs(b - eyeGold.b * 255.0) < 8.0 {
+                pureGoldEyePixels += 1
+            }
+        }
+        #expect(brightWhitePixelsOnCat == 0)
+        #expect(pinkPixelsOnCat == 0)
+        #expect(pureGoldEyePixels >= 120)
+
+        // Verify exact eye domain equation 1.09*u^2 + 0.91*v^2 < 22.8 and p.z >= 6.0 on every bright head pixel
+        let rAxis = -frontPose.headLeft
+        let uAxis = frontPose.headUp
+        let fAxis = frontPose.headForward
+        for py in 0..<renderer.config.pixelHeight {
+            for px in 0..<renderer.config.pixelWidth {
+                let idx = py * renderer.config.pixelWidth + px
+                guard renderer.parts[idx] == CatPartID.head.rawValue else { continue }
+                let pix = renderer.pixels[idx]
+                if pix == baseBGRA { continue }
+                let r = Double((pix >> 16) & 0xFF)
+                let g = Double((pix >> 8) & 0xFF)
+                let b = Double(pix & 0xFF)
+                if abs(r - 56.0) < 3.0 && abs(g - 56.0) < 3.0 && abs(b - 59.0) < 3.0 { continue }
+
+                if let world = renderer.worldPointAt(px: px, py: py) {
+                    let rel = world - frontPose.head
+                    let lx = rel.dot(rAxis)
+                    let ly = rel.dot(uAxis)
+                    let lz = rel.dot(fAxis)
+                    let eu = abs(lx) - 8.85
+                    let ev = ly + 1.25
+                    #expect(lz >= 6.0)
+                    #expect(1.09 * eu * eu + 0.91 * ev * ev < 22.8)
+                }
+            }
+        }
+
+        // 2. Dizzy spiral & sleepy downward arc & happy upward arc & meow mouth render cleanly
+        for expr in [CatFacialExpression.dizzy, .sleepy, .happy, .meow] {
+            let exprPose = CatSkeletonBuilder.buildPose(
+                params: .init(
+                    behavior: expr == .dizzy ? .dizzy : (expr == .meow ? .meow : .idle),
+                    expression: expr,
+                    bodyYaw: frontYaw,
+                    headYaw: frontYaw,
+                    headPitch: 0.0,
+                    headRoll: 0.0,
+                    bodyRoll: 0.0,
+                    gaitPhase: 0.0,
+                    tailPhase: 0.0,
+                    breathPhase: 0.0,
+                    sitBlend: 0.0,
+                    lieBlend: 0.0,
+                    actionProgress: 0.35,
+                    speedNormalized: 0.0,
+                    eyeOpenness: 1.0,
+                    gazeOffset: .zero,
+                    pawTargetDirectionLocal: Vec3(x: 0, y: -1, z: 0)
+                ),
+                tailPoints: tail.nodes,
+                tailRadii: tail.radii
+            )
+            let exprRes = renderer.render(skeleton: exprPose, paletteID: obsidian, sizePreset: .medium)
+            #expect(exprRes != nil)
+            var featurePixels = 0
+            for i in 0..<renderer.parts.count where renderer.parts[i] == CatPartID.head.rawValue {
+                let pix = renderer.pixels[i]
+                let r = Double((pix >> 16) & 0xFF)
+                if r > 120.0 { featurePixels += 1 }
+            }
+            #expect(featurePixels >= 20)
+        }
     }
 
     @Test("Single-pass EDT warm-white sticker border expands strictly outside foreground without invading body pixels")

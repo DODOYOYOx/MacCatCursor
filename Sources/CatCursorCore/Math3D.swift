@@ -141,8 +141,10 @@ public struct ProjectedPoint: Sendable, Equatable {
     }
 }
 
-/// Top-down orthographic 3D projection tilted at ~22–24° elevation.
+/// Top-down orthographic 3D projection tilted at 0.36 rad (~20.6°) elevation.
 public struct Projection3D: Sendable, Equatable {
+    public static let defaultElevationRadians: Double = 0.36
+
     public let elevationRadians: Double
     public let scale: Double
     public let sinElevation: Double
@@ -151,14 +153,18 @@ public struct Projection3D: Sendable, Equatable {
     /// Unit vector pointing from the origin toward the camera.
     public let cameraDirection: Vec3
 
-    public init(elevationDegrees: Double = 23.0, scale: Double = 1.0) {
-        let clampedDeg = AngleMath.clamp(elevationDegrees, min: 1.0, max: 89.0)
-        let el = clampedDeg * .pi / 180.0
-        self.elevationRadians = el
+    public init(elevationRadians: Double = Projection3D.defaultElevationRadians, scale: Double = 1.0) {
+        let clampedRad = AngleMath.clamp(elevationRadians, min: 0.02, max: 1.55)
+        self.elevationRadians = clampedRad
         self.scale = scale.isFinite && scale > 0.01 ? scale : 1.0
-        self.sinElevation = sin(el)
-        self.cosElevation = cos(el)
+        self.sinElevation = sin(clampedRad)
+        self.cosElevation = cos(clampedRad)
         self.cameraDirection = Vec3(x: 0.0, y: -self.cosElevation, z: self.sinElevation)
+    }
+
+    public init(elevationDegrees: Double, scale: Double = 1.0) {
+        let clampedDeg = AngleMath.clamp(elevationDegrees, min: 1.0, max: 89.0)
+        self.init(elevationRadians: clampedDeg * .pi / 180.0, scale: scale)
     }
 
     public func project(_ point: Vec3) -> ProjectedPoint {

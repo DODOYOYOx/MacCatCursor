@@ -91,7 +91,7 @@ public struct DragYarnGeometry: Sendable, Equatable {
         let baselineY = panelSize.height * baselineHeightRatio + safeOffsetY
         let catMidY = panelSize.height * 0.5 + safeOffsetY
 
-        let projection = Projection3D(elevationDegrees: 23.0, scale: safeScale)
+        let projection = Projection3D(elevationRadians: Projection3D.defaultElevationRadians, scale: safeScale)
         let leftPaw = projection.project(skeleton.frontLeftLeg.paw).screen
         let rightPaw = projection.project(skeleton.frontRightLeg.paw).screen
         let rawStart = CGPoint(
@@ -164,7 +164,7 @@ public struct DragYarnGeometry: Sendable, Equatable {
             y: mid.y - droop + perp.y * flutter
         )
         let control = clampPoint(rawControl, to: safeBounds)
-        let ballRadius = 5.4 * AngleMath.clamp(safeScale * 0.72, min: 0.85, max: 1.40)
+        let ballRadius = 5.4 * AngleMath.clamp(safeScale * 1.25, min: 0.85, max: 1.40)
 
         return DragYarnGeometry(
             start: start,
