@@ -7,29 +7,32 @@ public enum CatBehaviorState: String, CaseIterable, Identifiable, Sendable, Equa
     case walk
     case run
     case sit
+    case waitThinking
     case lieDown
     case sleep
     case pawLeft
     case pawRight
     case pawBoth
     case roll
+    case dragPounce
     case purr
     case dizzy
+    case meow
 
     public var id: String { rawValue }
 
     public var isOneShotAction: Bool {
         switch self {
-        case .pawLeft, .pawRight, .pawBoth, .roll, .purr, .dizzy:
+        case .pawLeft, .pawRight, .pawBoth, .roll, .purr, .dizzy, .meow:
             return true
-        case .idle, .walk, .run, .sit, .lieDown, .sleep:
+        case .idle, .walk, .run, .sit, .waitThinking, .lieDown, .sleep, .dragPounce:
             return false
         }
     }
 
     public var isStationaryPosture: Bool {
         switch self {
-        case .idle, .sit, .lieDown, .sleep:
+        case .idle, .sit, .waitThinking, .lieDown, .sleep:
             return true
         default:
             return false
@@ -44,6 +47,7 @@ public enum CatFacialExpression: String, Sendable, Equatable {
     case happy
     case sleepy
     case dizzy
+    case meow
 }
 
 /// Interactive particle effects emitted in 3D space around the cat.
@@ -93,9 +97,9 @@ public struct CatLimbPose: Sendable, Equatable {
         root: Vec3,
         joint: Vec3,
         paw: Vec3,
-        upperRadius: Double = 2.55,
-        lowerRadius: Double = 2.05,
-        pawRadius: Double = 2.45
+        upperRadius: Double = 2.95,
+        lowerRadius: Double = 2.65,
+        pawRadius: Double = 3.05
     ) {
         self.root = root
         self.joint = joint
@@ -172,13 +176,17 @@ public struct CatSkeletonPose: Sendable, Equatable {
     public var eyeOpenness: Double
     public var gazeOffset: CGPoint
 
-    // Body dimensions (can elongate slightly during run)
+    // Body dimensions (can widen slightly when sitting or compact into a ball when rolling)
     public var rumpRadius: Double
     public var torsoRadius: Double
     public var chestRadius: Double
     public var headRadius: Double
     public var cheekRadius: Double
     public var muzzleRadius: Double
+    public var headWidth: Double
+    public var frontLegLength: Double
+    public var backLegLength: Double
+    public var actionProgress: Double
 
     // Shadow sizing
     public var shadowCenter: Vec3
@@ -224,6 +232,10 @@ public struct CatSkeletonPose: Sendable, Equatable {
         headRadius: Double,
         cheekRadius: Double,
         muzzleRadius: Double,
+        headWidth: Double = 26.0,
+        frontLegLength: Double = 8.2,
+        backLegLength: Double = 9.1,
+        actionProgress: Double = 0.0,
         shadowCenter: Vec3,
         shadowRadiusX: Double,
         shadowRadiusY: Double
@@ -266,6 +278,10 @@ public struct CatSkeletonPose: Sendable, Equatable {
         self.headRadius = headRadius
         self.cheekRadius = cheekRadius
         self.muzzleRadius = muzzleRadius
+        self.headWidth = headWidth
+        self.frontLegLength = frontLegLength
+        self.backLegLength = backLegLength
+        self.actionProgress = actionProgress
         self.shadowCenter = shadowCenter
         self.shadowRadiusX = shadowRadiusX
         self.shadowRadiusY = shadowRadiusY
@@ -283,20 +299,20 @@ public struct TailSimulation: Sendable, Equatable {
     public private(set) var velocities: [Vec3]
     public let radii: [Double]
 
-    public init(nodeCount: Int = TailSimulation.defaultNodeCount, segmentLength: Double = 3.1) {
+    public init(nodeCount: Int = TailSimulation.defaultNodeCount, segmentLength: Double = 2.65) {
         let count = max(8, nodeCount)
         let segLen = max(1.0, segmentLength)
         let computedRadii: [Double] = (0..<count).map { index in
             let t = Double(index) / Double(max(1, count - 1))
-            // Plump root tapering smoothly to a soft rounded tip
-            return 3.6 - 1.55 * pow(t, 0.88) + sin(t * .pi) * 0.22
+            // Lush 2.5:1 tapered conical tail (4.5 root -> 1.8 rounded tip)
+            return max(1.8, 4.5 - 2.7 * pow(t, 0.92) + max(0.0, sin(t * .pi)) * 0.25)
         }
         self.nodeCount = count
         self.segmentLength = segLen
         self.radii = computedRadii
         self.nodes = (0..<count).map { index in
             let r = computedRadii[index]
-            return Vec3(x: -11.0 - Double(index) * segLen, y: 0, z: max(r, 9.5))
+            return Vec3(x: -9.5 - Double(index) * segLen, y: 0, z: max(r, 8.5))
         }
         self.velocities = Array(repeating: .zero, count: count)
     }
@@ -454,21 +470,21 @@ public struct TailSimulation: Sendable, Equatable {
             let dirLocal: Vec3
             switch behavior {
             case .sleep, .lieDown:
-                // Cozy curl wrapping forward around the side of the body near ground
-                let curlAngle = 0.65 + t * 1.95
-                let wag = sin(tailPhase * 0.6 - t * 1.6) * 0.08
+                // Cozy curl wrapping snugly around the side of the body near ground
+                let curlAngle = 0.78 + t * 2.25
+                let wag = sin(tailPhase * 0.6 - t * 1.6) * 0.06
                 let side = sin(curlAngle + wag)
                 let back = -cos(curlAngle + wag)
                 dirLocal = (
-                    bodyForward * back * 0.9 +
-                    bodyLeft * side * 0.95 -
+                    bodyForward * back * 0.92 +
+                    bodyLeft * side * 0.96 -
                     bodyUp * (0.28 * (1.0 - t))
                 ).normalized()
 
-            case .sit:
+            case .sit, .waitThinking:
                 // Curve gently around the hip along the floor
-                let sweep = 0.85 + t * 1.45
-                let wag = sin(tailPhase * 1.1 - t * 2.0) * 0.14
+                let sweep = 0.92 + t * 1.50
+                let wag = sin(tailPhase * 1.1 - t * 2.0) * 0.12
                 dirLocal = (
                     -bodyForward * cos(sweep + wag) +
                     bodyLeft * sin(sweep + wag) -
@@ -478,30 +494,50 @@ public struct TailSimulation: Sendable, Equatable {
             case .purr:
                 // Raised happy question-mark curve with energetic wag
                 let sway = sin(tailPhase * 2.4 - t * 2.2) * (0.38 + t * 0.25)
-                let lift = 0.72 - t * 0.35
-                let back = -0.58 - t * 0.2
+                let lift = 0.76 - t * 0.32
+                let back = -0.56 - t * 0.2
                 dirLocal = (
                     bodyForward * back +
                     bodyLeft * sway +
                     bodyUp * lift
                 ).normalized()
 
+            case .dragPounce:
+                // Tail raised high behind pouncing hips with playful flicking tip
+                let tipFlick = pow(t, 1.35) * sin(tailPhase * 3.1 - t * 1.8) * 0.44
+                let lift = 0.94 - t * 0.18
+                let back = -0.52 - t * 0.22
+                dirLocal = (
+                    bodyForward * back +
+                    bodyLeft * tipFlick +
+                    bodyUp * lift
+                ).normalized()
+
+            case .dizzy:
+                // Limp tail resting beside the flipped belly-up body on the ground
+                let curve = 0.45 + t * 1.25
+                dirLocal = (
+                    -bodyForward * cos(curve) +
+                    bodyLeft * sin(curve) * 0.85 -
+                    Vec3.unitZ * 0.18
+                ).normalized()
+
             case .run:
                 // Streamlined trailing S-curve behind galloping body
-                let sway = sin(tailPhase * 1.6 - t * 2.4) * (0.20 + t * 0.18)
-                let lift = 0.25 + sin(t * .pi) * 0.22
+                let sway = sin(tailPhase * 1.6 - t * 2.4) * (0.22 + t * 0.20)
+                let lift = 0.38 + sin(t * .pi) * 0.26
                 dirLocal = (
-                    -bodyForward * 0.95 +
+                    -bodyForward * 0.92 +
                     bodyLeft * sway +
                     bodyUp * lift
                 ).normalized()
 
             default:
-                // Natural playful S-curve raised gently
-                let sway = sin(tailPhase - t * 2.3) * (0.24 + t * 0.22)
-                let lift = 0.55 - t * 0.38 + sin(t * .pi * 1.3) * 0.25
+                // Graceful elevated S-curve swaying playfully
+                let sway = sin(tailPhase - t * 2.3) * (0.25 + t * 0.24)
+                let lift = 0.72 - t * 0.30 + sin(t * .pi * 1.25) * 0.26
                 dirLocal = (
-                    -bodyForward * (0.72 + t * 0.18) +
+                    -bodyForward * (0.68 + t * 0.18) +
                     bodyLeft * sway +
                     bodyUp * lift
                 ).normalized()
@@ -607,98 +643,155 @@ public enum CatSkeletonBuilder {
 
         let runFactor = params.behavior == .run ? max(0.55, params.speedNormalized) : 0.0
         let walkFactor = params.behavior == .walk ? max(0.35, params.speedNormalized) : 0.0
+        let pounceFactor = params.behavior == .dragPounce ? 1.0 : 0.0
+        let isDizzy = params.behavior == .dizzy
+        let actionBell = sin(AngleMath.clamp(params.actionProgress, min: 0.0, max: 1.0) * .pi)
+
+        // Compact wool-ball tuck curve for roll
+        let rollTuck: Double
+        if params.behavior == .roll {
+            let p = AngleMath.clamp(params.actionProgress, min: 0.0, max: 1.0)
+            let inT = AngleMath.smoothstep(min(1.0, p / 0.18))
+            let outT = AngleMath.smoothstep(min(1.0, (1.0 - p) / 0.18))
+            rollTuck = min(inT, outT)
+        } else {
+            rollTuck = 0.0
+        }
 
         // Subtle rhythmic bounce & gallop pitch
         let gallopWave = sin(params.gaitPhase * 2.0)
-        let walkBounce = abs(sin(params.gaitPhase)) * 1.1 * walkFactor
-        let runBounce = (gallopWave * 0.5 + 0.5) * 3.4 * runFactor
-        let purrBounce = params.behavior == .purr ? abs(sin(params.actionProgress * .pi * 6.0)) * 2.0 : 0.0
-        let purrSway = params.behavior == .purr ? sin(params.actionProgress * .pi * 4.0) * 0.16 : 0.0
-        let dizzySway = params.behavior == .dizzy ? sin(params.actionProgress * .pi * 6.0) * 0.22 : 0.0
+        let walkBounce = abs(sin(params.gaitPhase)) * 1.35 * walkFactor
+        let runBounce = (gallopWave * 0.5 + 0.5) * 3.1 * runFactor
+        let purrBounce = params.behavior == .purr ? abs(sin(params.actionProgress * .pi * 8.0)) * 1.6 : 0.0
+        let purrSway = params.behavior == .purr ? sin(params.actionProgress * .pi * 6.0) * 0.17 : 0.0
+        let meowBounce = params.behavior == .meow ? actionBell * 1.3 : 0.0
 
-        let rollHop = params.behavior == .roll ? sin(params.actionProgress * .pi) * 6.2 : 0.0
-        let breathOffset = sin(params.breathPhase) * (0.35 + lieT * 0.35)
+        let pawLeftRoll = params.behavior == .pawLeft ? -0.26 * actionBell : 0.0
+        let pawRightRoll = params.behavior == .pawRight ? 0.26 * actionBell : 0.0
+        let pawSidePitch = (params.behavior == .pawLeft || params.behavior == .pawRight) ? 0.16 * actionBell : 0.0
+        let pawBothFactor = params.behavior == .pawBoth ? actionBell : 0.0
+
+        let rollHop = params.behavior == .roll ? actionBell * 6.0 : 0.0
+        let breathOffset = sin(params.breathPhase) * (0.30 + lieT * 0.30)
 
         let bodyPitch =
             sitT * 0.56 +
-            runFactor * gallopWave * 0.16 -
-            lieT * 0.06 +
-            (params.behavior == .pawBoth ? sin(params.actionProgress * .pi) * 0.22 : 0.0)
+            runFactor * gallopWave * 0.15 -
+            lieT * 0.06 -
+            pounceFactor * 0.34 +
+            pawSidePitch +
+            pawBothFactor * 0.50
 
-        let effectiveBodyRoll = params.bodyRoll + purrSway + dizzySway
+        let effectiveBodyRoll = params.bodyRoll + purrSway + pawLeftRoll + pawRightRoll
         let bodyBasis = makeBasis(yaw: params.bodyYaw, pitch: bodyPitch, roll: effectiveBodyRoll)
 
-        let stretch = 1.0 + runFactor * 0.16 - sitT * 0.10
-        let liftZ = standT * (walkBounce + runBounce) + purrBounce + rollHop
+        let stretch = 1.0 + runFactor * 0.14 - sitT * 0.10 - rollTuck * 0.40 + pounceFactor * 0.06
+        let liftZ = standT * (walkBounce + runBounce) + purrBounce + rollHop + meowBounce + pawBothFactor * 2.2
 
-        // Spine placement in cat-local axes before rotating into world 3D
-        let centerHeight =
-            standT * 11.4 +
-            sitT * 12.6 +
-            lieT * 6.8 +
-            liftZ +
-            breathOffset * 0.45
+        // Compact chubby body height aligned with short stubby legs
+        let baseCenterHeight =
+            isDizzy
+            ? 8.2
+            : (standT * 8.4 + sitT * 10.2 + lieT * 5.8 - pounceFactor * 0.9 + liftZ + breathOffset * 0.35)
+        let centerHeight = max(5.6, baseCenterHeight)
 
         let spineOrigin = Vec3(x: 0, y: 0, z: centerHeight)
-        let curlSide = lieT * 2.6
+        let curlSide = lieT * 2.3
 
-        let rump = spineOrigin - bodyBasis.forward * (9.8 * stretch) + bodyBasis.left * (curlSide * 0.65) - bodyBasis.up * (sitT * 2.8)
-        let torso = spineOrigin + bodyBasis.up * (0.5 + breathOffset * 0.35) - bodyBasis.left * (curlSide * 0.2)
-        let chest = spineOrigin + bodyBasis.forward * (8.4 * stretch) + bodyBasis.up * (1.2 + sitT * 1.4) + bodyBasis.left * (curlSide * 0.35)
-        let neck = chest + bodyBasis.forward * 2.6 + bodyBasis.up * (3.6 - lieT * 1.8)
+        let rump = spineOrigin - bodyBasis.forward * (6.8 * stretch) + bodyBasis.left * (curlSide * 0.65) - bodyBasis.up * (sitT * 2.4)
+        let torso = spineOrigin + bodyBasis.up * (0.4 + breathOffset * 0.30) - bodyBasis.left * (curlSide * 0.2)
+        let chest = spineOrigin + bodyBasis.forward * (6.0 * stretch) + bodyBasis.up * (0.9 + sitT * 1.2) + bodyBasis.left * (curlSide * 0.35)
+        let neck = chest + bodyBasis.forward * (1.8 * (1.0 - rollTuck * 0.45)) + bodyBasis.up * (2.6 - lieT * 1.3 - rollTuck * 1.2)
 
-        // Head orientation can lead body yaw and wobble when dizzy
-        let dizzyHeadOffset = params.behavior == .dizzy
+        // Head orientation: upright & expressive; when dizzy (belly-up), tilt head sideways resting softly so dizzy eyes face camera
+        let dizzyHeadOffset = isDizzy
             ? Vec3(
-                x: cos(params.actionProgress * .pi * 8.0) * 1.6,
-                y: sin(params.actionProgress * .pi * 8.0) * 1.6,
-                z: 0
+                x: cos(params.actionProgress * .pi * 10.0) * 1.3,
+                y: sin(params.actionProgress * .pi * 10.0) * 1.3,
+                z: 3.4
             )
             : .zero
 
-        let headForwardOffset = standT * 3.8 + sitT * 2.2 + lieT * 3.2
-        let headUpOffset = standT * 5.6 + sitT * 6.2 + lieT * 0.6 - lieT * 1.4
+        let headForwardOffset = (standT * 3.1 + sitT * 1.9 + lieT * 2.6 + pounceFactor * 1.5) * (1.0 - rollTuck * 0.55)
+        let headUpOffset = (standT * 4.5 + sitT * 5.3 + lieT * 0.3 - lieT * 1.0 - pounceFactor * 1.8) * (1.0 - rollTuck * 0.65)
         let headCenter = neck + bodyBasis.forward * headForwardOffset + bodyBasis.up * headUpOffset + dizzyHeadOffset
 
-        let headPitch = params.headPitch - lieT * 0.14 + (params.behavior == .purr ? 0.12 : 0.0)
-        let headRoll = params.headRoll + effectiveBodyRoll * 0.65 + (params.behavior == .dizzy ? sin(params.actionProgress * .pi * 6.0) * 0.25 : 0.0)
-        let headBasis = makeBasis(yaw: params.headYaw, pitch: headPitch, roll: headRoll)
+        let waitTilt = params.behavior == .waitThinking ? 0.22 : 0.0
+        let meowLift = params.behavior == .meow ? 0.26 * actionBell : 0.0
+        let headPitch: Double
+        let headRoll: Double
+        let effectiveHeadYaw: Double
+        if isDizzy {
+            // Keep face visible upward toward camera while body is flipped 180 deg belly-up
+            headPitch = 0.24
+            headRoll = 0.58 + sin(params.actionProgress * .pi * 8.0) * 0.16
+            effectiveHeadYaw = AngleMath.normalizeAngle(params.bodyYaw + 0.32)
+        } else {
+            headPitch =
+                params.headPitch -
+                lieT * 0.14 -
+                rollTuck * 0.42 +
+                (params.behavior == .purr ? 0.14 : 0.0) +
+                (params.behavior == .dragPounce ? 0.28 : 0.0) +
+                (params.behavior == .waitThinking ? 0.08 : 0.0) +
+                meowLift
+            headRoll = params.headRoll + effectiveBodyRoll * 0.60 + waitTilt
+            effectiveHeadYaw = params.headYaw
+        }
+        let headBasis = makeBasis(yaw: effectiveHeadYaw, pitch: headPitch, roll: headRoll)
 
-        let headRadius = 10.1
-        let cheekRadius = 6.7
-        let muzzleRadius = 4.3
+        // Big round head & wide cheeks: headWidth ~ 26.0 (1.6-1.8x torso width)
+        let headRadius = 12.2
+        let cheekRadius = 7.8
+        let muzzleRadius = 4.6
+        let cheekLateral = 5.2
+        let headWidth = (cheekLateral + cheekRadius) * 2.0 // 26.0
 
-        let leftCheek = headCenter + headBasis.forward * 1.4 + headBasis.left * 3.8 - headBasis.up * 2.1
-        let rightCheek = headCenter + headBasis.forward * 1.4 - headBasis.left * 3.8 - headBasis.up * 2.1
-        let muzzle = headCenter + headBasis.forward * 6.3 - headBasis.up * 2.5
+        let leftCheek = headCenter + headBasis.forward * 1.6 + headBasis.left * cheekLateral - headBasis.up * 2.3
+        let rightCheek = headCenter + headBasis.forward * 1.6 - headBasis.left * cheekLateral - headBasis.up * 2.3
+        let muzzle = headCenter + headBasis.forward * 7.1 - headBasis.up * 2.7
 
-        // 3D Ears with realistic front-to-back base depth so side profiles stay plump instead of needle-thin
-        let earNormalBase = (headBasis.forward * 0.86 + headBasis.up * 0.36).normalized()
+        // Tall, wide-based pointed ears (54.5% of head height, ~14.8 deg outward tilt)
+        let earNormalBase = (headBasis.forward * 0.88 + headBasis.up * 0.34).normalized()
         let leftEar = CatEarPose(
-            baseOuter: headCenter - headBasis.forward * 2.1 + headBasis.left * 8.2 + headBasis.up * 3.8,
-            baseInner: headCenter + headBasis.forward * 2.1 + headBasis.left * 2.8 + headBasis.up * 7.8,
-            tip: headCenter + headBasis.forward * 0.4 + headBasis.left * 7.4 + headBasis.up * 15.0,
+            baseOuter: headCenter - headBasis.forward * 2.4 + headBasis.left * 10.6 + headBasis.up * 4.5,
+            baseInner: headCenter + headBasis.forward * 2.4 + headBasis.left * 3.0 + headBasis.up * 9.8,
+            tip: headCenter + headBasis.forward * 0.6 + headBasis.left * 10.2 + headBasis.up * 20.0,
             frontNormal: (earNormalBase + headBasis.left * 0.22).normalized()
         )
         let rightEar = CatEarPose(
-            baseOuter: headCenter - headBasis.forward * 2.1 - headBasis.left * 8.2 + headBasis.up * 3.8,
-            baseInner: headCenter + headBasis.forward * 2.1 - headBasis.left * 2.8 + headBasis.up * 7.8,
-            tip: headCenter + headBasis.forward * 0.4 - headBasis.left * 7.4 + headBasis.up * 15.0,
+            baseOuter: headCenter - headBasis.forward * 2.4 - headBasis.left * 10.6 + headBasis.up * 4.5,
+            baseInner: headCenter + headBasis.forward * 2.4 - headBasis.left * 3.0 + headBasis.up * 9.8,
+            tip: headCenter + headBasis.forward * 0.6 - headBasis.left * 10.2 + headBasis.up * 20.0,
             frontNormal: (earNormalBase - headBasis.left * 0.22).normalized()
         )
 
-        // 4 x 2-Bone Analytic IK Limbs
-        let pawRadius = 2.45
-        let floorZ = pawRadius
+        // 4 x 2-Bone Analytic IK Limbs (total length <= 0.5 * headWidth; front thinner, back thicker)
+        let frontUpper = 4.2
+        let frontLower = 4.0
+        let backUpper = 4.7
+        let backLower = 4.4
+        let frontLegLen = frontUpper + frontLower // 8.2 <= 13.0
+        let backLegLen = backUpper + backLower    // 9.1 <= 13.0
+
+        let frontPawRadius = 3.05
+        let backPawRadius = 3.25
+        let frontFloorZ = frontPawRadius
+        let backFloorZ = backPawRadius
 
         // Horizontal ground-projected body axes for stable foot placement
         let horizForward = Vec3(x: cos(params.bodyYaw), y: sin(params.bodyYaw), z: 0)
         let horizLeft = Vec3(x: -sin(params.bodyYaw), y: cos(params.bodyYaw), z: 0)
 
-        let flRoot = chest + bodyBasis.left * 4.8 - bodyBasis.up * 2.6
-        let frRoot = chest - bodyBasis.left * 4.8 - bodyBasis.up * 2.6
-        let blRoot = rump + bodyBasis.left * 5.0 - bodyBasis.up * 2.4
-        let brRoot = rump - bodyBasis.left * 5.0 - bodyBasis.up * 2.4
+        let frontShoulderShift =
+            bodyBasis.forward * (pounceFactor * 1.6) +
+            bodyBasis.up * (pawBothFactor * 1.5)
+        let flRoot = chest + bodyBasis.left * 4.2 - bodyBasis.up * 2.2 + frontShoulderShift +
+            (params.behavior == .pawLeft ? bodyBasis.up * (1.6 * actionBell) + bodyBasis.forward * (1.4 * actionBell) : .zero)
+        let frRoot = chest - bodyBasis.left * 4.2 - bodyBasis.up * 2.2 + frontShoulderShift +
+            (params.behavior == .pawRight ? bodyBasis.up * (1.6 * actionBell) + bodyBasis.forward * (1.4 * actionBell) : .zero)
+        let blRoot = rump + bodyBasis.left * 4.5 - bodyBasis.up * 2.0
+        let brRoot = rump - bodyBasis.left * 4.5 - bodyBasis.up * 2.0
 
         let flFoot = computePawTarget(
             isFront: true,
@@ -711,7 +804,7 @@ public enum CatSkeletonBuilder {
             standT: standT,
             sitT: sitT,
             lieT: lieT,
-            floorZ: floorZ
+            floorZ: frontFloorZ
         )
         let frFoot = computePawTarget(
             isFront: true,
@@ -724,7 +817,7 @@ public enum CatSkeletonBuilder {
             standT: standT,
             sitT: sitT,
             lieT: lieT,
-            floorZ: floorZ
+            floorZ: frontFloorZ
         )
         let blFoot = computePawTarget(
             isFront: false,
@@ -737,7 +830,7 @@ public enum CatSkeletonBuilder {
             standT: standT,
             sitT: sitT,
             lieT: lieT,
-            floorZ: floorZ
+            floorZ: backFloorZ
         )
         let brFoot = computePawTarget(
             isFront: false,
@@ -750,26 +843,25 @@ public enum CatSkeletonBuilder {
             standT: standT,
             sitT: sitT,
             lieT: lieT,
-            floorZ: floorZ
+            floorZ: backFloorZ
         )
 
-        let frontUpper = 5.9
-        let frontLower = 5.7
-        let backUpper = 6.5
-        let backLower = 6.1
+        // Subtle dynamic action stretch while strictly staying <= 0.5 * headWidth (13.0)
+        let flStretch = (params.behavior == .pawLeft || params.behavior == .pawBoth) ? 1.3 * actionBell : (pounceFactor * 1.2)
+        let frStretch = (params.behavior == .pawRight || params.behavior == .pawBoth) ? 1.3 * actionBell : (pounceFactor * 1.2)
 
         let flIK = AnalyticIK.solveTwoBone(
             root: flRoot,
             target: flFoot,
-            upperLength: frontUpper,
-            lowerLength: frontLower,
+            upperLength: frontUpper + flStretch,
+            lowerLength: frontLower + flStretch,
             poleDirection: (-bodyBasis.forward * 0.85 + bodyBasis.left * 0.30 - bodyBasis.up * 0.15).normalized()
         )
         let frIK = AnalyticIK.solveTwoBone(
             root: frRoot,
             target: frFoot,
-            upperLength: frontUpper,
-            lowerLength: frontLower,
+            upperLength: frontUpper + frStretch,
+            lowerLength: frontLower + frStretch,
             poleDirection: (-bodyBasis.forward * 0.85 - bodyBasis.left * 0.30 - bodyBasis.up * 0.15).normalized()
         )
         let blIK = AnalyticIK.solveTwoBone(
@@ -787,7 +879,7 @@ public enum CatSkeletonBuilder {
             poleDirection: (bodyBasis.forward * 0.88 - bodyBasis.left * 0.32 + bodyBasis.up * 0.15).normalized()
         )
 
-        let tailRoot = rump - bodyBasis.forward * 4.5 + bodyBasis.up * 1.8
+        let tailRoot = rump - bodyBasis.forward * 4.0 + bodyBasis.up * 1.6
         let finalTailPoints: [Vec3]
         let finalTailRadii: [Double]
         if tailPoints.count == tailRadii.count && !tailPoints.isEmpty {
@@ -800,10 +892,13 @@ public enum CatSkeletonBuilder {
             _ = tailRoot
         }
 
-        let rumpRadius = 8.1 + sitT * 0.45 + lieT * 0.35
-        let torsoRadius = 8.05 + lieT * 0.30 - runFactor * 0.20
-        let chestRadius = 8.25 + sitT * 0.05 + lieT * 0.10
-        let neckRadius = 6.65 + sitT * 0.20 + lieT * 0.30
+        // Torso widens slightly when sitting / waitThinking / rearing upright, maintaining 1.6-1.8x head-to-trunk ratio
+        let sitWiden = max(sitT, pawBothFactor) * 0.60
+        let ballPuff = rollTuck * 1.15
+        let rumpRadius = 7.6 + sitWiden * 1.1 + lieT * 0.40 + ballPuff
+        let torsoRadius = 7.4 + sitWiden + lieT * 0.35 - runFactor * 0.15 + ballPuff
+        let chestRadius = 7.5 + sitWiden * 0.7 + lieT * 0.15 + ballPuff
+        let neckRadius = 6.5 + sitWiden * 0.3 + lieT * 0.25
 
         let (spinePoints, spineRadii) = buildDenseSpine(
             rump: rump,
@@ -818,14 +913,14 @@ public enum CatSkeletonBuilder {
         )
 
         let shadowZ = 0.0
-        let shadowRadiusX = 16.5 + lieT * 2.5 - sitT * 3.6 - rollHop * 0.45
-        let shadowRadiusY = 11.0 + lieT * 2.0 + sitT * 0.8 - rollHop * 0.35
+        let shadowRadiusX = 14.5 + lieT * 2.2 - sitT * 2.6 - rollHop * 0.45 + pounceFactor * 2.0
+        let shadowRadiusY = 10.2 + lieT * 1.8 + sitT * 0.8 - rollHop * 0.35
 
         return CatSkeletonPose(
             behaviorState: params.behavior,
             expression: params.expression,
             bodyYaw: params.bodyYaw,
-            headYaw: params.headYaw,
+            headYaw: effectiveHeadYaw,
             bodyRoll: effectiveBodyRoll,
             elevationLift: liftZ,
             rump: rump,
@@ -846,10 +941,38 @@ public enum CatSkeletonBuilder {
             headUp: headBasis.up,
             leftEar: leftEar,
             rightEar: rightEar,
-            frontLeftLeg: CatLimbPose(root: flRoot, joint: flIK.joint, paw: flIK.endEffector),
-            frontRightLeg: CatLimbPose(root: frRoot, joint: frIK.joint, paw: frIK.endEffector),
-            backLeftLeg: CatLimbPose(root: blRoot, joint: blIK.joint, paw: blIK.endEffector),
-            backRightLeg: CatLimbPose(root: brRoot, joint: brIK.joint, paw: brIK.endEffector),
+            frontLeftLeg: CatLimbPose(
+                root: flRoot,
+                joint: flIK.joint,
+                paw: flIK.endEffector,
+                upperRadius: 2.95,
+                lowerRadius: 2.65,
+                pawRadius: frontPawRadius
+            ),
+            frontRightLeg: CatLimbPose(
+                root: frRoot,
+                joint: frIK.joint,
+                paw: frIK.endEffector,
+                upperRadius: 2.95,
+                lowerRadius: 2.65,
+                pawRadius: frontPawRadius
+            ),
+            backLeftLeg: CatLimbPose(
+                root: blRoot,
+                joint: blIK.joint,
+                paw: blIK.endEffector,
+                upperRadius: 3.55,
+                lowerRadius: 3.05,
+                pawRadius: backPawRadius
+            ),
+            backRightLeg: CatLimbPose(
+                root: brRoot,
+                joint: brIK.joint,
+                paw: brIK.endEffector,
+                upperRadius: 3.55,
+                lowerRadius: 3.05,
+                pawRadius: backPawRadius
+            ),
             tailPoints: finalTailPoints,
             tailRadii: finalTailRadii,
             eyeOpenness: params.eyeOpenness,
@@ -860,6 +983,10 @@ public enum CatSkeletonBuilder {
             headRadius: headRadius,
             cheekRadius: cheekRadius,
             muzzleRadius: muzzleRadius,
+            headWidth: headWidth,
+            frontLegLength: frontLegLen,
+            backLegLength: backLegLen,
+            actionProgress: params.actionProgress,
             shadowCenter: Vec3(x: 0, y: 0, z: shadowZ),
             shadowRadiusX: max(8.0, shadowRadiusX),
             shadowRadiusY: max(6.0, shadowRadiusY)
@@ -940,14 +1067,14 @@ public enum CatSkeletonBuilder {
         let sitT = AngleMath.smoothstep(sitBlend)
         let lieT = AngleMath.smoothstep(lieBlend)
         let standT = max(0.0, 1.0 - max(sitT, lieT))
-        let breath = sin(breathPhase) * (0.35 + lieT * 0.35)
+        let breath = sin(breathPhase) * (0.30 + lieT * 0.30)
         let bodyPitch = sitT * 0.56 - lieT * 0.06
         let basis = makeBasis(yaw: bodyYaw, pitch: bodyPitch, roll: 0)
-        let centerHeight = standT * 11.4 + sitT * 12.6 + lieT * 6.8 + elevationLift + breath * 0.45
+        let centerHeight = standT * 8.4 + sitT * 10.2 + lieT * 5.8 + elevationLift + breath * 0.35
         let spineOrigin = Vec3(x: 0, y: 0, z: centerHeight)
-        let curlSide = lieT * 2.6
-        let rump = spineOrigin - basis.forward * (9.8 * (1.0 - sitT * 0.10)) + basis.left * (curlSide * 0.65) - basis.up * (sitT * 2.8)
-        return rump - basis.forward * 4.5 + basis.up * 1.8
+        let curlSide = lieT * 2.3
+        let rump = spineOrigin - basis.forward * (6.8 * (1.0 - sitT * 0.10)) + basis.left * (curlSide * 0.65) - basis.up * (sitT * 2.4)
+        return rump - basis.forward * 4.0 + basis.up * 1.6
     }
 
     private static func computePawTarget(
@@ -965,12 +1092,32 @@ public enum CatSkeletonBuilder {
     ) -> Vec3 {
         let sideSign = isLeft ? 1.0 : -1.0
 
-        // Base standing stance on floor
-        let standForward = isFront ? 9.6 : -9.8
-        let standSide = (isFront ? 4.4 : 4.8) * sideSign
+        // Belly-up dizzy: all 4 stubby paws kick helplessly up into the air
+        if params.behavior == .dizzy {
+            let phaseOffset = (isFront ? 0.0 : .pi * 0.55) + (isLeft ? 0.0 : .pi)
+            let kick = sin(params.actionProgress * .pi * 12.0 + phaseOffset) * 1.6
+            let sway = cos(params.actionProgress * .pi * 10.0 + phaseOffset) * 1.1
+            return root +
+                Vec3(x: 0, y: 0, z: 6.2 + kick) +
+                horizForward * (isFront ? 2.1 : -2.1) +
+                horizLeft * (sideSign * 1.9 + sway)
+        }
+
+        // Drag Pounce: low chest, both front paws stretched straight ahead, hind legs braced back
+        if params.behavior == .dragPounce {
+            if isFront {
+                return horizForward * 13.8 + horizLeft * (3.4 * sideSign) + Vec3(x: 0, y: 0, z: floorZ)
+            } else {
+                return horizForward * -8.8 + horizLeft * (4.7 * sideSign) + Vec3(x: 0, y: 0, z: floorZ)
+            }
+        }
+
+        // Compact standing stance on floor
+        let standForward = isFront ? 7.0 : -7.2
+        let standSide = (isFront ? 4.0 : 4.5) * sideSign
         var pos = horizForward * standForward + horizLeft * standSide + Vec3(x: 0, y: 0, z: floorZ)
 
-        // Gait swing when walking or running
+        // Bouncy gait swing when walking or running
         if params.behavior == .walk || params.behavior == .run {
             let isRun = params.behavior == .run
             let offset: Double
@@ -982,8 +1129,8 @@ public enum CatSkeletonBuilder {
                 offset = (isFront == isLeft) ? 0.0 : .pi
             }
             let phase = params.gaitPhase + offset
-            let stride = isRun ? 7.2 : 4.8
-            let liftHeight = isRun ? 5.2 : 3.2
+            let stride = isRun ? 6.0 : 4.2
+            let liftHeight = isRun ? 4.5 : 3.2
             let swing = cos(phase) * stride
             let lift = max(0.0, sin(phase)) * liftHeight
             pos = pos + horizForward * swing + Vec3(x: 0, y: 0, z: lift)
@@ -993,9 +1140,9 @@ public enum CatSkeletonBuilder {
         if sitT > 0.001 {
             let sitPos: Vec3
             if isFront {
-                sitPos = horizForward * 8.2 + horizLeft * (3.9 * sideSign) + Vec3(x: 0, y: 0, z: floorZ)
+                sitPos = horizForward * 6.4 + horizLeft * (3.6 * sideSign) + Vec3(x: 0, y: 0, z: floorZ)
             } else {
-                sitPos = horizForward * -3.5 + horizLeft * (6.2 * sideSign) + Vec3(x: 0, y: 0, z: floorZ + 0.3)
+                sitPos = horizForward * -2.8 + horizLeft * (5.6 * sideSign) + Vec3(x: 0, y: 0, z: floorZ + 0.2)
             }
             pos = Vec3.lerp(pos, sitPos, t: sitT)
         }
@@ -1003,21 +1150,21 @@ public enum CatSkeletonBuilder {
         if lieT > 0.001 {
             let liePos: Vec3
             if isFront {
-                liePos = horizForward * 10.6 + horizLeft * (3.4 * sideSign) + Vec3(x: 0, y: 0, z: floorZ)
+                liePos = horizForward * 8.6 + horizLeft * (3.3 * sideSign) + Vec3(x: 0, y: 0, z: floorZ)
             } else {
-                liePos = horizForward * -5.8 + horizLeft * (5.6 * sideSign) + Vec3(x: 0, y: 0, z: floorZ)
+                liePos = horizForward * -4.6 + horizLeft * (5.2 * sideSign) + Vec3(x: 0, y: 0, z: floorZ)
             }
             pos = Vec3.lerp(pos, liePos, t: lieT)
         }
 
-        // Roll: tuck paws close to rolling torso & kick playfully
+        // Roll: tuck stubby paws tightly against the rolling wool-ball body
         if params.behavior == .roll {
-            let kick = sin(params.actionProgress * .pi * 4.0 + (isLeft ? 0 : .pi)) * 1.4
-            let tucked = root - bodyBasis.up * (6.2 + kick) + bodyBasis.forward * (isFront ? 2.5 : -2.5)
+            let kick = sin(params.actionProgress * .pi * 4.0 + (isLeft ? 0 : .pi)) * 0.9
+            let tucked = root - bodyBasis.up * (4.0 + kick) + bodyBasis.forward * (isFront ? 1.8 : -1.8)
             return tucked
         }
 
-        // Paw swipe action (left / right / both)
+        // High-amplitude paw swipe action (left / right / both)
         let shouldSwipe: Bool = isFront && (
             (isLeft && (params.behavior == .pawLeft || params.behavior == .pawBoth)) ||
             (!isLeft && (params.behavior == .pawRight || params.behavior == .pawBoth))
@@ -1025,8 +1172,15 @@ public enum CatSkeletonBuilder {
         if shouldSwipe {
             let swipeBell = sin(AngleMath.clamp(params.actionProgress, min: 0, max: 1) * .pi)
             let reachDir = params.pawTargetDirectionLocal.normalized(fallback: horizForward)
-            let swipePos = root + reachDir * (9.2 * swipeBell) + Vec3(x: 0, y: 0, z: 5.8 * swipeBell)
-            pos = Vec3.lerp(pos, swipePos, t: swipeBell)
+            if params.behavior == .pawBoth {
+                // Both front paws raised high overhead/forward like an excited pounce-cheer
+                let highBoth = root + reachDir * (5.8 * swipeBell) + horizLeft * (sideSign * 2.2 * swipeBell) + Vec3(x: 0, y: 0, z: 9.8 * swipeBell)
+                pos = Vec3.lerp(pos, highBoth, t: swipeBell)
+            } else {
+                // High diagonal forward-upward swipe clearly reading left vs right
+                let highSingle = root + reachDir * (7.2 * swipeBell) + horizLeft * (sideSign * 2.6 * swipeBell) + Vec3(x: 0, y: 0, z: 8.6 * swipeBell)
+                pos = Vec3.lerp(pos, highSingle, t: swipeBell)
+            }
         }
 
         // Keep feet above ground during standing/walking/sitting/lying

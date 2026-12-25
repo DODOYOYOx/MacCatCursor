@@ -27,7 +27,7 @@ final class AppController {
 
     private init() {
         let defaults = UserDefaults.standard
-        let savedPalette = defaults.string(forKey: DefaultsKey.palette).flatMap(CatPaletteID.init(rawValue:)) ?? .apricotCream
+        let savedPalette = defaults.string(forKey: DefaultsKey.palette).flatMap(CatPaletteID.init(rawValue:)) ?? .obsidian
         let savedSize = defaults.string(forKey: DefaultsKey.sizePreset).flatMap(CatSizePreset.init(rawValue:)) ?? .medium
 
         self.selectedPalette = savedPalette

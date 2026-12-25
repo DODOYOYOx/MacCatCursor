@@ -113,25 +113,42 @@ final class GlobalEventMonitor {
             return mode
         }
 
-        let mask: CGEventMask =
+        let coreMask: CGEventMask =
             (1 << CGEventType.leftMouseDown.rawValue) |
+            (1 << CGEventType.leftMouseUp.rawValue) |
             (1 << CGEventType.rightMouseDown.rawValue) |
+            (1 << CGEventType.rightMouseUp.rawValue) |
             (1 << CGEventType.otherMouseDown.rawValue) |
+            (1 << CGEventType.otherMouseUp.rawValue) |
             (1 << CGEventType.scrollWheel.rawValue) |
             (1 << CGEventType.mouseMoved.rawValue) |
             (1 << CGEventType.leftMouseDragged.rawValue) |
             (1 << CGEventType.rightMouseDragged.rawValue) |
             (1 << CGEventType.otherMouseDragged.rawValue)
 
+        // Optionally include systemDefined (rawValue 14) to trigger meow on volume keys;
+        // automatically falls back to coreMask if tap creation with systemDefined is disallowed.
+        let systemDefinedMask: CGEventMask = 1 << 14
+        let extendedMask: CGEventMask = coreMask | systemDefinedMask
+
         let userInfo = Unmanaged.passUnretained(queueBox).toOpaque()
-        guard let port = CGEvent.tapCreate(
+        let createdPort = CGEvent.tapCreate(
             tap: .cgSessionEventTap,
             place: .headInsertEventTap,
             options: .listenOnly,
-            eventsOfInterest: mask,
+            eventsOfInterest: extendedMask,
             callback: Self.eventTapCallback,
             userInfo: userInfo
-        ) else {
+        ) ?? CGEvent.tapCreate(
+            tap: .cgSessionEventTap,
+            place: .headInsertEventTap,
+            options: .listenOnly,
+            eventsOfInterest: coreMask,
+            callback: Self.eventTapCallback,
+            userInfo: userInfo
+        )
+
+        guard let port = createdPort else {
             updateMode(.basicFollow)
             return mode
         }
@@ -210,6 +227,8 @@ final class GlobalEventMonitor {
             box.enqueueFromCallback(.rightClick)
         case .otherMouseDown:
             box.enqueueFromCallback(.otherClick)
+        case .leftMouseUp, .rightMouseUp, .otherMouseUp:
+            box.enqueueFromCallback(.mouseUp)
         case .scrollWheel:
             let dy = event.getDoubleValueField(.scrollWheelEventPointDeltaAxis1)
             let dx = event.getDoubleValueField(.scrollWheelEventPointDeltaAxis2)
@@ -218,10 +237,25 @@ final class GlobalEventMonitor {
             let finalY = abs(dy) > 0.001 ? dy : fallbackY
             let finalX = abs(dx) > 0.001 ? dx : fallbackX
             box.enqueueFromCallback(.scroll(deltaX: finalX, deltaY: finalY))
-        case .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+        case .leftMouseDragged, .rightMouseDragged, .otherMouseDragged:
+            let dx = event.getDoubleValueField(.mouseEventDeltaX)
+            let dy = event.getDoubleValueField(.mouseEventDeltaY)
+            box.enqueueFromCallback(.mouseDragged(deltaX: dx, deltaY: dy))
+        case .mouseMoved:
             box.enqueueFromCallback(.mouseMoved)
         default:
-            break
+            // Passive systemDefined (rawValue 14) check for hardware volume/mute keys -> meow
+            if type.rawValue == 14,
+               let nsEvent = NSEvent(cgEvent: event),
+               nsEvent.subtype.rawValue == 8 {
+                let data1 = nsEvent.data1
+                let keyCode = (data1 & 0xFFFF_0000) >> 16
+                let keyState = (data1 & 0xFF00) >> 8
+                // NX_KEYTYPE_SOUND_UP (0), SOUND_DOWN (1), MUTE (7); keyState 0x0A = keyDown
+                if keyState == 0x0A && (keyCode == 0 || keyCode == 1 || keyCode == 7) {
+                    box.enqueueFromCallback(.meow)
+                }
+            }
         }
 
         return Unmanaged.passUnretained(event)

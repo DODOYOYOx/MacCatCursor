@@ -47,13 +47,13 @@
 - **目录结构与职责边界**：
   - `Package.swift`：定义 `CatCursorCore`、`MacCatCursor`、`CatCursorCoreTests` 三个 target（均启用 Swift 6 语言模式）。
   - `Sources/CatCursorCore/Math3D.swift`：右手局部 3D 向量、`23°` 俯视正交投影、最短角差插值、2-Bone 解析 IK 及全边界安全数学函数。
-  - `Sources/CatCursorCore/CatAppearance.swift`：3 套原创配色方案与 3 档尺寸预设定义。
-  - `Sources/CatCursorCore/CatSkeleton.swift`：3D 骨架与头/耳/面朝向构建、高密度 Catmull-Rom 脊柱插值、10 段物理尾巴约束链（惯性+防穿地）。
-  - `Sources/CatCursorCore/MotionState.swift`：双阈值迟滞步态、`1s → sit / 3s → lieDown → sleep` 静止演化、点击短队列、滚轮翻滚累计器、往返轻抚/狂晃识别、动作预览及三级动态节能状态机。
-  - `Sources/MacCatCursor/App/`：`MacCatCursorApp.swift`（`MenuBarExtra` 含状态/权限引导/动作预览/配色尺寸切换）、`AppDelegate.swift`、`AppController.swift`（含 `UserDefaults` 持久化）。
-  - `Sources/MacCatCursor/Input/GlobalEventMonitor.swift`：只读 `CGEventTap`（`.listenOnly`），启动先用 `CGPreflightListenEventAccess()` 检测，未授权限时不弹窗并优雅降级至「基础跟随模式」。
+  - `Sources/CatCursorCore/CatAppearance.swift`：4 套原创哑光贴纸配色方案（曜石黑 Obsidian 默认首位、暖橘虎斑、三花布偶、烟灰蓝猫，统一 `#F6F6F3` 暖白贴纸边）与 3 档尺寸预设定义。
+  - `Sources/CatCursorCore/CatSkeleton.swift`：萌感潮玩比例 3D 骨架（`1.6–1.8×` 头身比、高挺外倾尖耳、`<= 0.5×` 头宽短粗腿、2.5:1 锥形 10 段物理尾巴）及 12 态动作姿态构建。
+  - `Sources/CatCursorCore/MotionState.swift`：双阈值迟滞步态、`1s sit → 1.8s waitThinking → 3s lieDown → sleep` 静止演化、点击短队列、滚轮毛球翻滚、拖拽扑伸（`dragPounce`）、喵叫（`meow`）、往返轻抚/四脚朝天晕倒识别、13 项动作预览及三级动态节能状态机。
+  - `Sources/MacCatCursor/App/`：`MacCatCursorApp.swift`（`MenuBarExtra` 含状态/权限引导/13 项动作预览/4 套配色与尺寸切换）、`AppDelegate.swift`、`AppController.swift`（含 `UserDefaults` 持久化，新装默认曜石黑）。
+  - `Sources/MacCatCursor/Input/GlobalEventMonitor.swift`：只读 `CGEventTap`（`.listenOnly`），支持点击/滚轮/拖拽扑伸，并可选尝试监听 `systemDefined` 音量键触发 `meow`（不支持时自动回退核心鼠标/滚轮掩码）；启动先用 `CGPreflightListenEventAccess()` 检测，未授权限时不弹窗并优雅降级至「基础跟随模式」。
   - `Sources/MacCatCursor/Overlay/`：`OverlayPanel.swift`（固定 `320×320pt` 无边框非激活置顶点击穿透 `NSPanel`）、`OverlayPanelManager.swift`（浮层平移与亚像素偏移拆分、多屏负坐标兼容、屏幕参数变更监听、三级 `CADisplayLink` / 睡眠 `Timer` 调度）。
-  - `Sources/MacCatCursor/Rendering/CatRendererView.swift`：`NSView` 透明视图，托管 macOS 14+ `CADisplayLink` 弱引用代理、预分配渲染缓冲及五层无内缝融合 CoreGraphics 3D 立体贴纸绘制。
+  - `Sources/MacCatCursor/Rendering/CatRendererView.swift`：`NSView` 透明视图，托管 macOS 14+ `CADisplayLink` 弱引用代理、预分配渲染缓冲及五层无内缝融合 CoreGraphics 哑光贴纸绘制（7 层叠印柔影、`#F6F6F3` 暖白贴纸边、克制 `>= 1px` 遮挡弧、大圆眼与全特效 `#F6F6F3` 描边）。
   - `Tests/CatCursorCoreTests/MotionStateTests.swift`：`CatCursorCore` 单元测试套件。
   - `Resources/Info.plist` & `scripts/bundle-app.sh`：`.app` 打包配置（`LSUIElement = true`、`com.maccatcursor.app`）与支持固定签名 `IDENTITY` 及 `codesign --verify` 的构建脚本。
 - **明确禁区**：
